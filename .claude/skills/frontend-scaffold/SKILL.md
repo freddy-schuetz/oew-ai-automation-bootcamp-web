@@ -34,7 +34,7 @@ Nach dem Kopieren: `node_modules/` und `.next/` entfernen, `name` in der `packag
   "private": true,
   "engines": { "node": "24.x" },
   "scripts": { "dev": "next dev", "build": "next build", "start": "next start" },
-  "dependencies": { "next": "^16.2.0", "react": "^19.2.0", "react-dom": "^19.2.0" },
+  "dependencies": { "next": "^16.5.3", "react": "^19.2.0", "react-dom": "^19.2.0" },
   "devDependencies": {
     "@types/node": "^22.0.0", "@types/react": "^19.2.0", "@types/react-dom": "^19.2.0",
     "@tailwindcss/postcss": "4.3.0", "tailwindcss": "4.3.0", "typescript": "^5.9.0"
