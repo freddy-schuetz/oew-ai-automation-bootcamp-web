@@ -54,6 +54,8 @@ export default {
   },
   // Kein Turbopack-Cache für `next build`, wie im frontend-starter (Grund im Skill frontend-scaffold)
   experimental: { turbopackFileSystemCacheForBuild: false },
+  // Bildoptimierer aus wie im frontend-starter (Abschnitt „Bilder“ unten)
+  images: { unoptimized: process.env.IMAGE_OPTIMIZER_ENABLED !== "true" },
 };
 ```
 
@@ -150,12 +152,24 @@ vertretbar. Sobald echte Daten daran hängen: Header-Auth am Webhook einschalten
 oder den Aufruf serverseitig in einen Route Handler legen, damit der Schlüssel
 nicht im Browser steht.
 
+## Bilder: Bildoptimierer standardmäßig aus
+
+Der `frontend-starter` schaltet den Bildoptimierer von Next.js (`/_next/image`) in `next.config.mjs` ab, solange `IMAGE_OPTIMIZER_ENABLED` nicht `true` ist. Bilder über `next/image` erscheinen dann in Originalgröße und Originalformat.
+
+Grund: Der Optimierer holt Bilder über den eigenen Server nach und folgt dabei auch Rewrites wie dem `/api`-Proxy aus Muster B. Eine Anfrage an `/_next/image?url=/api/...` erreicht so das Backend, an Regeln eines vorgeschalteten Webservers vorbei. Außerdem war der Optimierer in Next.js schon mehrfach Ort von Sicherheitslücken.
+
+- Bilder gleich in passender Größe nach `public/` legen (WebP oder JPEG, selten breiter als 1600 px).
+- Einschalten nur, wenn eine App viele große eigene Bilder zeigt und die Ladezeit wirklich zählt: `IMAGE_OPTIMIZER_ENABLED=true` beim Bauen **und** beim Start setzen (lokal in `.env.local`, veröffentlicht als Umgebungsvariable der App), dann neu bauen bzw. neu veröffentlichen. Fehlt der Wert beim Start, zeigen die Seiten kaputte Bilder; fehlt er nur beim Bauen, nutzen die Seiten den Optimierer nicht, erreichbar ist er trotzdem.
+- Eingeschaltet: keine Rewrites auf `/api` (Muster B) in derselben App, Bilder fremder Server nur über eine enge `images.remotePatterns`-Liste.
+- Die `images`-Zeile beim Umbau von `next.config.mjs` stehen lassen.
+
 ## Env-Var-Checkliste
 
 - n8n-Webhook (Muster A): `NEXT_PUBLIC_N8N_BASE` (Frontend-Starter zusätzlich `NEXT_PUBLIC_HELLO_PATH`, auf der zentralen Bootcamp-n8n mit eigenem Kürzel, z. B. `mk-hello`)
 - FastAPI-/Monorepo-App (Muster B): `BACKEND_URL`
 - KI-Streaming (Muster C): `ANTHROPIC_API_KEY` + `CHAT_ENABLED` (nur mit Schutz)
 - Supabase: `NEXT_PUBLIC_SUPABASE_URL` + `NEXT_PUBLIC_SUPABASE_ANON_KEY` (nur anon-Key, nur für Tabellen mit aktivierter Row Level Security und passenden Policies; sonst Daten über n8n)
+- Bildoptimierer: `IMAGE_OPTIMIZER_ENABLED` (Standard aus; nur mit Grund und dann beim Bauen und beim Start, siehe „Bilder“)
 - App-eigene Secrets: nur in `.env.local` bzw. im `env`-Parameter beim Veröffentlichen, nie im Repo.
 
 ## a11y-Mini-Checkliste (vor dem Veröffentlichen)
