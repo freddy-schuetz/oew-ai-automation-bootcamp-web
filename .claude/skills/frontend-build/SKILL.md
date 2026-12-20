@@ -52,6 +52,8 @@ export default {
   async rewrites() {
     return [{ source: "/api/:path*", destination: `${backend}/:path*` }];
   },
+  // Kein Turbopack-Cache für `next build`, wie im frontend-starter (Grund im Skill frontend-scaffold)
+  experimental: { turbopackFileSystemCacheForBuild: false },
 };
 ```
 
