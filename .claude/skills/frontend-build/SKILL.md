@@ -17,7 +17,7 @@ Verbindliche Konventionen für Web-Frontends. Ziel: keine Stack-Drift, keine bek
 | Styling | **Tailwind CSS 4** (CSS-first: `@import "tailwindcss"` in der globalen CSS, **kein** `tailwind.config.ts`; PostCSS-Plugin `@tailwindcss/postcss`) |
 | Paketmanager | **npm** (kein pnpm/yarn/bun) |
 | Pfad-Alias | `@/*` → `./*` |
-| Karten-Apps | `maplibre-gl@^4.7`, **dynamisch** importiert (SSR-sicher), OSM-Raster ohne API-Key |
+| Karten-Apps | `maplibre-gl` 6, mindestens 6.4.1 (für 4.x gibt es keinen Fix der kritischen Lücke GHSA-jrc7-96c5-q579), **dynamisch** importiert (SSR-sicher), dazu der Worker-Schritt aus dem Skill `frontend-scaffold`, OSM-Raster ohne API-Key |
 
 `tsconfig` Eckwerte: `noEmit`, `jsx: react-jsx` (setzt Next.js 16 selbst), `moduleResolution: bundler`, `module: esnext`, `skipLibCheck`, `paths: {"@/*": ["./*"]}`.
 

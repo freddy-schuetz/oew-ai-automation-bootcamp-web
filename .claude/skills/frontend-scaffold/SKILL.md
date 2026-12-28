@@ -21,7 +21,7 @@ Nach dem Kopieren: `node_modules/` und `.next/` entfernen, `name` in der `packag
    - **Chat-UI mit Token-Streaming** (n8n streamt keine Tokens) → Muster C (Next-nativer AI-SDK-Route-Handler, Anthropic; Code im Skill `frontend-build`).
    - Rein statisch → Next.js ohne `/api`-Proxy.
    - ⚠️ Muster C mit echtem Key ist ein **offener KI-Proxy**, solange die App keinen Login hat: nur mit Schutz öffentlich betreiben (Details im Skill `frontend-build`).
-2. **Karte nötig?** → `maplibre-gl` ergänzen, Map-Komponente **dynamisch** importieren (`next/dynamic`, `ssr: false`).
+2. **Karte nötig?** → `maplibre-gl` ergänzen, Map-Komponente **dynamisch** importieren: `next/dynamic` mit `ssr: false` geht nur in einer Client-Komponente (eigene Datei mit `"use client"`). Dazu gehört der Worker-Schritt unten bei „Map-App“.
 3. **Voice/Realtime?** → OpenAI Realtime über ephemeren Token (n8n liefert Token). Nicht Teil des Bootcamp-Zugangs, bräuchte einen eigenen OpenAI-Key (der KI-Zugang im Bootcamp ist nur der Anthropic-Key).
 
 ## Starter-Artefakte (exakte Versionen)
@@ -45,7 +45,21 @@ Nach dem Kopieren: `node_modules/` und `.next/` entfernen, `name` in der `packag
 > Tailwind 4 braucht **kein** `autoprefixer`/`postcss` mehr (das Plugin `@tailwindcss/postcss` bündelt Lightning CSS). Exakte Patch-Versionen vor dem Festschreiben mit `npm view <pkg> version` prüfen, außer bei Tailwind (siehe nächster Hinweis).
 > ⚠️ **`engines` stehen lassen und Tailwind exakt auf 4.3.0 lassen** (`tailwindcss` und `@tailwindcss/postcss`, ohne `^`; der `frontend-starter` hält 4.3.0 über seine `package-lock.json`, deshalb dort kein `npm update` und die Lock-Datei nicht löschen). Ab 4.3.4 lädt Tailwind `magic-string` 1.x, ein reines ES-Modul. Ohne `engines` baut der Build-Server (Coolify mit Nixpacks) mit Node 22.11 aus einem alten Paketstand und kann es nicht per `require()` laden: Das Veröffentlichen bricht mit „require() of ES Module …/magic-string“ ab, lokal mit neuerem Node fällt es nicht auf. Mit `"engines": { "node": "24.x" }` nimmt Nixpacks einen neueren Paketstand, dann baut auch das neuere Tailwind (geprüft mit 4.3.5 am 03.12.2026). Der Pin auf 4.3.0 bleibt als Netz für Server ohne diese Wirkung.
 > ⚠️ **Nicht `NIXPACKS_NODE_VERSION=24` als Umgebungswert setzen.** Ohne `engines` scheitert der Bau damit schon beim Einrichten („undefined variable 'nodejs_24'“). Die Node-Version steuert allein `engines`.
-- Map-App: zusätzlich `"maplibre-gl": "^4.7.1"` unter dependencies.
+- Map-App: zusätzlich `"maplibre-gl": "^6.4.1"` unter dependencies, nie 4.x (kritische Lücke GHSA-jrc7-96c5-q579, dort ohne Fix). MapLibre 6 lädt seinen Worker aus einer eigenen Datei, die Turbopack nicht mitliefert. Ohne sie erscheint nur die Hintergrundkarte: Eigene Linien fehlen (gemessen am 28.12.2026 mit 6.23.1 und Next 16.5.3), ebenso alles andere aus GeoJSON-Quellen. Deshalb drei Handgriffe:
+  1. `scripts/maplibre-worker.mjs` anlegen:
+     ```js
+     import { copyFileSync, mkdirSync } from "node:fs";
+     mkdirSync("public/maplibre", { recursive: true });
+     copyFileSync("node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs", "public/maplibre/maplibre-gl-worker.mjs");
+     ```
+  2. In `package.json` unter `scripts` ergänzen: `"predev": "node scripts/maplibre-worker.mjs"` und `"prebuild": "node scripts/maplibre-worker.mjs"`. So passt der Worker auch nach einem Update zur Bibliothek. `/public/maplibre/` in die `.gitignore` aufnehmen.
+  3. Oben in der Karten-Komponente (Datei mit `"use client"`; einen Default-Export hat das Paket nicht mehr):
+     ```tsx
+     import * as maplibregl from "maplibre-gl";
+     import "maplibre-gl/dist/maplibre-gl.css";
+     maplibregl.setWorkerUrl("/maplibre/maplibre-gl-worker.mjs");
+     ```
+  Eigene Ebenen bei `style.load` hinzufügen, nicht erst bei `load`: Das wartet auf alle Kacheln.
 - AI-Streaming (Muster C): zusätzlich `"ai": "^6.0.0"`, `"@ai-sdk/anthropic": "^3.0.0"`, `"@ai-sdk/react": "^3.0.0"` unter dependencies (Code-Snippets im Skill `frontend-build`).
 - Prosa/Markdown-lastig: `"@tailwindcss/typography": "^0.5.15"` unter devDependencies, in TW4 via `@plugin "@tailwindcss/typography";` in der globalen CSS aktivieren.
 
