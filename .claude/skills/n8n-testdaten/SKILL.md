@@ -31,7 +31,7 @@ n8n_test_workflow({workflowId: "...", message: "Welche Öffnungszeiten hat das M
 n8n_test_workflow({workflowId: "...", method: "prepare"})
 n8n_test_workflow({workflowId: "...", method: "pinned", pinData: {"Zeitplan": [{"json": {"monat": "2026-08"}}]}})
 ```
-   ⚠️ Diese beiden Methoden laufen über den MCP-Server der n8n selbst und brauchen dort die Workflow-Einstellung „Available in MCP" (plus Zugriffstoken). `exposeToMcp: true` schaltet die Einstellung dauerhaft ein, daher nur nach Rückfrage bei der Person. Je nach Instanz, auch über den Hub, ist das **nicht verfügbar**. `pinned` ersetzt nur Trigger, Nodes mit Credentials und HTTP-Requests durch die Testdaten, alle anderen Nodes laufen echt. Dann den Workflow für den Test vorübergehend mit einem Webhook- oder Formular-Trigger starten lassen (danach wieder entfernen) oder die Person bitten, ihn in n8n einmal manuell mit Beispieldaten auszuführen.
+   ⚠️ Diese beiden Methoden laufen über den MCP-Server der n8n selbst und brauchen dort die Workflow-Einstellung „Available in MCP" (plus Zugriffstoken). `exposeToMcp: true` schaltet die Einstellung dauerhaft ein, daher nur nach Rückfrage bei der Person. Je nach Instanz, auch über den Hub, ist das **nicht verfügbar**. `pinned` ersetzt nur die Nodes, die in `pinData` stehen. Alle anderen laufen echt, auch ein vergessener Mail-Node. Deshalb alles eintragen, was `prepare` nennt, und bei einem KI-Agenten den Agent-Node selbst. Dann den Workflow für den Test vorübergehend mit einem Webhook- oder Formular-Trigger starten lassen (danach wieder entfernen) oder die Person bitten, ihn in n8n einmal manuell mit Beispieldaten auszuführen.
 
 4. **Ergebnisse prüfen**: Execution abrufen und Output validieren:
 ```

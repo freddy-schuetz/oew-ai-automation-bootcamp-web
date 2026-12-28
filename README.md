@@ -89,7 +89,11 @@ Skills sind Spickzettel, die Claude **von selbst** heranzieht, sobald sie zum Th
 - `n8n-node-configuration`: wie man einen einzelnen Baustein (Node) korrekt einstellt.
 - `n8n-expression-syntax`: die `{{ }}`-Ausdrücke, mit denen Daten durch den Workflow fließen.
 - `n8n-validation-expert`: findet Fehler im Workflow und erklärt sie.
-- `n8n-code-javascript` / `n8n-code-python`: falls mal eigener Code in einem Node nötig ist.
+- `n8n-error-handling`: Fehler abfangen und melden, statt dass ein Workflow still hängen bleibt.
+- `n8n-subworkflows`: große Workflows in wiederverwendbare Teile zerlegen.
+- `n8n-agents`: KI-Agenten mit Werkzeugen, Gedächtnis und strukturierten Antworten.
+- `n8n-binary-and-data`: Dateien, Bilder, PDFs und Anhänge verarbeiten.
+- `n8n-code-javascript` / `n8n-code-python` / `n8n-code-tool`: falls mal eigener Code in einem Node oder im Werkzeug eines Agenten nötig ist.
 
 **Qualität sichern und verständlich machen:**
 - `n8n-testdaten`: erzeugt Testfälle und probiert den Workflow durch.

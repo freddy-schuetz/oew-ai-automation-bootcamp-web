@@ -12,11 +12,10 @@ Expert guidance for operation-aware node configuration with property dependencie
 
 Node configuration patterns:
 
-- get_node_essentials is the primary discovery tool (18s avg from search → essentials)
-- 91.7% success rate with essentials-based configuration
-- 56 seconds average between configuration edits
+- get_node is the primary discovery tool
+- Standard detail is enough for most configurations
 
-**Key insight**: Most configurations only need essentials, not full schema!
+**Key insight**: Most configurations only need standard detail, not full schema!
 
 ## What This Skill Teaches
 
@@ -34,16 +33,15 @@ Node configuration patterns:
    - Understanding dependency chains
 
 3. **Progressive Discovery**
-   - Start with get_node_essentials (91.7% success)
-   - Escalate to get_property_dependencies if needed
-   - Use get_node_info only when necessary
+   - Start with get_node standard detail
+   - Escalate to get_node({mode: "search_properties"}) if needed
+   - Use get_node({detail: "full"}) only when necessary
    - Right tool for right job
 
 4. **Configuration Workflow**
    - Identify → Discover → Configure → Validate → Iterate
-   - Average 2-3 validation cycles
+   - Expect several validation cycles
    - Read errors for dependency hints
-   - 56 seconds between edits average
 
 5. **Common Patterns**
    - Resource/operation nodes (Slack, Sheets)
@@ -55,33 +53,33 @@ Node configuration patterns:
 
 ```
 n8n-node-configuration/
-├── SKILL.md (692 lines)
+├── SKILL.md
 │   Main configuration guide
 │   - Configuration philosophy (progressive disclosure)
 │   - Core concepts (operation-aware, dependencies)
 │   - Configuration workflow (8-step process)
-│   - get_node_essentials vs get_node_info
+│   - get_node vs get_node({detail: "full"})
 │   - Property dependencies deep dive
 │   - Common node patterns (4 categories)
 │   - Operation-specific examples
 │   - Conditional requirements
 │   - Anti-patterns and best practices
 │
-├── DEPENDENCIES.md (671 lines)
+├── DEPENDENCIES.md
 │   Property dependencies reference
 │   - displayOptions mechanism
 │   - show vs hide rules
 │   - Multiple conditions (AND logic)
 │   - Multiple values (OR logic)
 │   - 4 common dependency patterns
-│   - Using get_property_dependencies
+│   - Using get_node({mode: "search_properties"})
 │   - Complex dependency examples
 │   - Nested dependencies
 │   - Auto-sanitization interaction
 │   - Troubleshooting guide
 │   - Advanced patterns
 │
-├── OPERATION_PATTERNS.md (783 lines)
+├── OPERATION_PATTERNS.md
 │   Common configurations by node type
 │   - HTTP Request (GET/POST/PUT/DELETE)
 │   - Webhook (basic/auth/response)
@@ -92,48 +90,47 @@ n8n-node-configuration/
 │   - Code (per-item/all-items)
 │   - IF (string/number/boolean)
 │   - Switch (rules/fallback)
-│   - OpenAI (chat completion)
+│   - OpenAI (message a model)
 │   - Schedule (daily/interval/cron)
 │   - Gotchas and tips for each
 │
+├── NATIVE_NODES.md
+│   Native nodes that replace Code
+│   - Job-to-node table
+│   - Parameters and traps per node
+│   - Node settings (executeOnce, alwaysOutputData, notes)
+│
+├── NODE_FAMILY_GOTCHAS.md
+│   Silent runtime traps by node family
+│   - Switch, Merge, Database, Slack, Webhook, Schedule Trigger
+│
 └── README.md (this file)
-    Skill metadata and statistics
+    Skill metadata
 ```
 
-**Total**: ~2,146 lines across 4 files + 4 evaluations
-
-## Usage Statistics
-
-Configuration metrics:
-
-| Metric | Value | Insight |
-|---|---|---|
-| get_node_essentials | Primary tool | Most popular discovery pattern |
-| Success rate (essentials) | 91.7% | Essentials sufficient for most |
-| Avg time search→essentials | 18 seconds | Fast discovery workflow |
-| Avg time between edits | 56 seconds | Iterative configuration |
+**Total**: 6 files
 
 ## Tool Usage Pattern
 
-**Most common discovery pattern**:
+**Discovery pattern**:
 ```
-search_nodes → get_node_essentials (18s average)
+search_nodes → get_node
 ```
 
 **Configuration cycle**:
 ```
-get_node_essentials → configure → validate → iterate (56s avg per edit)
+get_node → configure → validate → iterate
 ```
 
 ## Key Insights
 
 ### 1. Progressive Disclosure Works
 
-**91.7% success rate** with get_node_essentials proves most configurations don't need full schema.
+Most configurations don't need the full schema: get_node with standard detail is enough.
 
 **Strategy**:
-1. Start with essentials
-2. Escalate to dependencies if stuck
+1. Start with standard detail
+2. Escalate to search_properties mode if stuck
 3. Use full schema only when necessary
 
 ### 2. Operations Determine Requirements
@@ -141,45 +138,45 @@ get_node_essentials → configure → validate → iterate (56s avg per edit)
 **Same node, different operation = different requirements**
 
 Example: Slack message
-- `operation="post"` → needs channel + text
-- `operation="update"` → needs messageId + text (different!)
+- `operation="post"` → needs select + channelId + text
+- `operation="update"` → needs channelId + ts + text (different!)
 
 ### 3. Dependencies Control Visibility
 
 **Fields appear/disappear based on other values**
 
 Example: HTTP Request
-- `method="GET"` → body hidden
-- `method="POST"` + `sendBody=true` → body required
+- `sendBody=false` → body fields hidden
+- `sendBody=true` → contentType, specifyBody and jsonBody appear one after the other
 
 ### 4. Configuration is Iterative
 
-**Average 56 seconds between edits** shows configuration is iterative, not one-shot.
+Configuration is iterative, not one-shot.
 
 **Normal workflow**:
-1. Configure minimal
+1. Configure the required fields, then every parameter that steers the behaviour
 2. Validate → error
 3. Add missing field
 4. Validate → error
 5. Adjust value
-6. Validate → valid ✅
+6. Validate → valid ✅, and every field you set appears in `visibleProperties`
 
 ### 5. Common Gotchas Exist
 
 **Top 5 gotchas** from patterns:
 1. Webhook data under `$json.body` (not `$json`)
-2. POST needs `sendBody: true`
-3. Slack channel format (`#name`)
+2. POST needs `sendBody: true` and the JSON in `jsonBody`
+3. Slack channel goes into `channelId` (`mode: "name"` with `#name`, or `mode: "id"`)
 4. SQL parameterized queries (injection prevention)
-5. Timezone must be explicit (schedule nodes)
+5. Timezone must be explicit, in the workflow settings (schedule nodes)
 
 ## Usage Examples
 
 ### Example 1: Basic Configuration Flow
 
 ```javascript
-// Step 1: Get essentials
-const info = get_node_essentials({
+// Step 1: Get standard info
+const info = get_node({
   nodeType: "nodes-base.slack"
 });
 
@@ -187,12 +184,14 @@ const info = get_node_essentials({
 {
   "resource": "message",
   "operation": "post",
-  "channel": "#general",
+  "select": "channel",
+  "channelId": {"__rl": true, "mode": "name", "value": "#general"},
+  "messageType": "text",
   "text": "Hello!"
 }
 
 // Step 3: Validate
-validate_node_operation({...});
+validate_node({nodeType: "nodes-base.slack", config: {...}, profile: "runtime"});
 // ✅ Valid!
 ```
 
@@ -205,24 +204,25 @@ validate_node_operation({...});
   "url": "https://api.example.com/create"
 }
 
-// Step 2: Validate → Error: "sendBody required"
+// Step 2: Validate → valid, but the request has no body
 // Step 3: Check dependencies
-get_property_dependencies({
-  nodeType: "nodes-base.httpRequest"
+get_node({
+  nodeType: "nodes-base.httpRequest",
+  mode: "search_properties",
+  propertyQuery: "body"
 });
-// Shows: body visible when sendBody=true
+// Shows: contentType visible when sendBody=true, then specifyBody and jsonBody
 
 // Step 4: Fix
 {
   "method": "POST",
   "url": "https://api.example.com/create",
   "sendBody": true,
-  "body": {
-    "contentType": "json",
-    "content": {...}
-  }
+  "contentType": "json",
+  "specifyBody": "json",
+  "jsonBody": "={{ { name: $json.name } }}"
 }
-// ✅ Valid!
+// ✅ Valid, and jsonBody appears in visibleProperties
 ```
 
 ### Example 3: Operation Change
@@ -232,7 +232,9 @@ get_property_dependencies({
 {
   "resource": "message",
   "operation": "post",
-  "channel": "#general",
+  "select": "channel",
+  "channelId": {"__rl": true, "mode": "id", "value": "C0123456789"},
+  "messageType": "text",
   "text": "Hello"
 }
 
@@ -243,15 +245,17 @@ get_property_dependencies({
   // Need to check new requirements
 }
 
-// Get essentials for update operation
-get_node_essentials({nodeType: "nodes-base.slack"});
-// Shows: messageId required, channel optional
+// Get standard info for update operation
+get_node({nodeType: "nodes-base.slack"});
+// Shows: channelId and ts required, no select
 
 // Correct config
 {
   "resource": "message",
   "operation": "update",
-  "messageId": "1234567890.123456",
+  "channelId": {"__rl": true, "mode": "id", "value": "C0123456789"},
+  "ts": "1700000000.000100",
+  "messageType": "text",
   "text": "Updated"
 }
 ```
@@ -262,7 +266,7 @@ get_node_essentials({nodeType: "nodes-base.slack"});
 - "how to configure"
 - "what fields are required"
 - "property dependencies"
-- "get_node_essentials vs get_node_info"
+- "get_node vs get_node({detail: "full"})"
 - "operation-specific"
 - "field not visible"
 
@@ -290,39 +294,38 @@ get_node_essentials({nodeType: "nodes-base.slack"});
 
 ## Testing
 
-**Evaluations**: 4 test scenarios
+**Scenarios to try by hand** (this folder contains no evaluation files):
 
-1. **eval-001-property-dependencies.json**
+1. **Property dependencies**
    - Tests understanding of displayOptions
-   - Guides to get_property_dependencies
+   - Guides to get_node({mode: "search_properties"})
    - Explains conditional requirements
 
-2. **eval-002-operation-specific-config.json**
+2. **Operation-specific configuration**
    - Tests operation-aware configuration
    - Identifies resource + operation pattern
    - References OPERATION_PATTERNS.md
 
-3. **eval-003-conditional-fields.json**
+3. **Conditional fields**
    - Tests unary vs binary operators
    - Explains singleValue dependency
    - Mentions auto-sanitization
 
-4. **eval-004-essentials-vs-info.json**
+4. **Standard vs full detail**
    - Tests tool selection knowledge
    - Explains progressive disclosure
-   - Provides success rate statistics
 
 ## Success Metrics
 
 **Before this skill**:
-- Using get_node_info for everything (slow, overwhelming)
+- Using get_node({detail: "full"}) for everything (slow, overwhelming)
 - Not understanding property dependencies
 - Confused when fields appear/disappear
 - Not aware of operation-specific requirements
 - Trial and error configuration
 
 **After this skill**:
-- Start with get_node_essentials (91.7% success)
+- Start with get_node standard detail
 - Understand displayOptions mechanism
 - Predict field visibility based on dependencies
 - Check requirements when changing operations
@@ -331,7 +334,7 @@ get_node_essentials({nodeType: "nodes-base.slack"});
 
 ## Coverage
 
-**Node types covered**: Top 20 most-used nodes
+**Node types covered**: Frequently used nodes
 
 | Category | Nodes | Coverage |
 |---|---|---|
@@ -340,13 +343,13 @@ get_node_essentials({nodeType: "nodes-base.slack"});
 | Database | Postgres, MySQL | CRUD operations |
 | Transform | Set, Code | All modes |
 | Conditional | IF, Switch | All operator types |
-| AI | OpenAI | Chat completion |
+| AI | OpenAI | Message a model |
 | Schedule | Schedule Trigger | All modes |
 
 ## Related Documentation
 
 - **n8n-mcp MCP Server**: Provides discovery tools
-- **n8n Node API**: get_node_essentials, get_property_dependencies, get_node_info
+- **n8n Node API**: get_node, get_node({mode: "search_properties"}), get_node({detail: "full"})
 - **n8n Schema**: displayOptions mechanism, property definitions
 
 ## Version History
@@ -355,10 +358,10 @@ get_node_essentials({nodeType: "nodes-base.slack"});
   - SKILL.md with configuration workflow
   - DEPENDENCIES.md with displayOptions deep dive
   - OPERATION_PATTERNS.md with 20+ node patterns
-  - 4 evaluation scenarios
+  - 4 evaluation scenarios (upstream repository only)
 
 ## Author
 
-Conceived by Romuald Członkowski - [www.aiadvisors.pl/en](https://www.aiadvisors.pl/en)
+Conceived by Romuald Członkowski - [aiadvisors.pl/en](https://aiadvisors.pl/en)
 
 Part of the n8n-skills meta-skill collection.

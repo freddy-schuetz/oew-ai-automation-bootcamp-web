@@ -15,7 +15,9 @@ Common validation errors by priority:
 | type_mismatch | Medium | Error | ❌ |
 | invalid_expression | Medium | Error | ❌ |
 | invalid_reference | Low | Error | ❌ |
-| operator_structure | Lowest | Warning | ✅ |
+| operator_structure | Lowest | Not flagged | ✅ only on nodes touched by `n8n_update_partial_workflow` |
+
+> **operator_structure** is no longer a validation finding (n8n-mcp ≥ 2.63.0). Both the raw and the normalized shape validate clean, which does not mean that both run; the sanitizer just adds the canonical form on nodes that an operation of `n8n_update_partial_workflow` touches (not on create). See section 9.
 
 ---
 
@@ -30,7 +32,7 @@ Common validation errors by priority:
 - Copying configurations between different operations
 - Switching operations that have different requirements
 
-**Most common validation error**
+**Most common validation error.** In practice the message reads **`Required property 'X' cannot be empty`** (e.g. `Required property 'URL' cannot be empty`, or `Code cannot be empty` for an empty Code node) — using the field's display name. This is a genuine error under every profile: n8n's own publish validation rejects these identically. It is *not* a false positive, even on templates where the field was stripped.
 
 #### Example 1: Slack Channel Missing
 
@@ -38,10 +40,9 @@ Common validation errors by priority:
 ```json
 {
   "type": "missing_required",
-  "property": "channel",
-  "message": "Channel name is required",
-  "node": "Slack",
-  "path": "parameters.channel"
+  "property": "select",
+  "message": "Required property 'Send Message To' cannot be empty",
+  "fix": "Provide a valid value for select"
 }
 ```
 
@@ -49,8 +50,10 @@ Common validation errors by priority:
 ```javascript
 {
   "resource": "message",
-  "operation": "post"
-  // Missing: channel
+  "operation": "post",
+  "messageType": "text",
+  "text": "Hello!"
+  // Missing: select (reported) and channelId (NOT reported)
 }
 ```
 
@@ -59,7 +62,10 @@ Common validation errors by priority:
 {
   "resource": "message",
   "operation": "post",
-  "channel": "#general"  // ✅ Added required field
+  "select": "channel",  // ✅ Added required field
+  "channelId": {"__rl": true, "mode": "name", "value": "#general"},  // ✅ Set it too: validation does not report it when missing
+  "messageType": "text",
+  "text": "Hello!"
 }
 ```
 
@@ -138,36 +144,41 @@ const info = get_node({
 ```json
 {
   "type": "missing_required",
-  "property": "body",
-  "message": "Request body is required when sendBody is true",
-  "node": "HTTP Request",
-  "path": "parameters.body"
+  "property": "genericAuthType",
+  "message": "Required property 'Generic Auth Type' cannot be empty",
+  "fix": "Provide a valid value for genericAuthType"
 }
 ```
 
 **Broken Configuration**:
 ```javascript
 {
-  "method": "POST",
-  "url": "https://api.example.com/create",
-  "sendBody": true
-  // Missing: body (required when sendBody=true)
+  "method": "GET",
+  "url": "https://api.example.com/data",
+  "authentication": "genericCredentialType"
+  // Missing: genericAuthType (required when authentication=genericCredentialType)
 }
 ```
 
 **Fix**:
 ```javascript
 {
+  "method": "GET",
+  "url": "https://api.example.com/data",
+  "authentication": "genericCredentialType",
+  "genericAuthType": "httpHeaderAuth"  // ✅ Added conditional required field
+}
+```
+
+**Not reported: a missing request body.** With `sendBody: true`, validation says valid even when no body is set or when the body sits in a `body` field. The request then goes out empty. Correct form:
+```javascript
+{
   "method": "POST",
   "url": "https://api.example.com/create",
   "sendBody": true,
-  "body": {
-    "contentType": "json",
-    "content": {
-      "name": "John",
-      "email": "john@example.com"
-    }
-  }  // ✅ Added conditional required field
+  "contentType": "json",
+  "specifyBody": "json",
+  "jsonBody": "={{ { name: $json.name, email: $json.email } }}"  // ✅ Not "body"
 }
 ```
 
@@ -184,6 +195,8 @@ const info = get_node({
 
 **Second most common error**
 
+> **This fires only for an *explicitly wrong* value.** Omitting `operation` on a multi-resource node (Gmail, Telegram, Slack, Google Drive, Discord, Notion, …) no longer produces a fabricated "Invalid value for 'operation'" error (n8n-mcp ≥ 2.63.0) — the validator now resolves the correct per-resource default first. Expression values (`=...`) and dynamically-loaded option lists are also skipped. Under the `minimal` profile the operation enum check is not run at all.
+
 #### Example 1: Invalid Operation
 
 **Error**:
@@ -191,9 +204,9 @@ const info = get_node({
 {
   "type": "invalid_value",
   "property": "operation",
-  "message": "Operation must be one of: post, update, delete, get",
+  "message": "Operation must be one of: post, sendAndWait, update, delete, getPermalink, search, schedule, getManyScheduled, deleteScheduled",
   "current": "send",
-  "allowed": ["post", "update", "delete", "get"]
+  "allowed": ["post", "sendAndWait", "update", "delete", "getPermalink", "search", "schedule", "getManyScheduled", "deleteScheduled"]
 }
 ```
 
@@ -247,10 +260,10 @@ const info = get_node({
 **Error**:
 ```json
 {
-  "type": "invalid_value",
-  "property": "channel",
-  "message": "Channel name must start with # and be lowercase (e.g., #general)",
-  "current": "General"
+  "type": "invalid_configuration",
+  "property": "channelId",
+  "message": "Expected object but got string",
+  "fix": "Ensure channelId follows the expected structure for resourceLocator type. Example: {\"mode\":\"id\",\"value\":\"abc123\"}"
 }
 ```
 
@@ -259,7 +272,10 @@ const info = get_node({
 {
   "resource": "message",
   "operation": "post",
-  "channel": "General"  // ❌ Wrong format
+  "select": "channel",
+  "channelId": "General",  // ❌ Plain string
+  "messageType": "text",
+  "text": "Hello!"
 }
 ```
 
@@ -268,7 +284,10 @@ const info = get_node({
 {
   "resource": "message",
   "operation": "post",
-  "channel": "#general"  // ✅ Correct format
+  "select": "channel",
+  "channelId": {"__rl": true, "mode": "name", "value": "#general"},  // ✅ Resource locator object
+  "messageType": "text",
+  "text": "Hello!"
 }
 ```
 
@@ -316,6 +335,8 @@ const info = get_node({
 
 **Common error**
 
+> **Not always reported.** `validate_node` accepts numbers and booleans written as strings on several nodes (checked with n8n-mcp 2.105.0: Postgres `limit: "100"`, HTTP Request `sendHeaders: "true"`). Write the correct type even when validation is clean.
+
 #### Example 1: String Instead of Number
 
 **Error**:
@@ -332,8 +353,11 @@ const info = get_node({
 **Broken Configuration**:
 ```javascript
 {
-  "operation": "executeQuery",
-  "query": "SELECT * FROM users",
+  "resource": "database",
+  "operation": "select",
+  "schema": {"__rl": true, "mode": "list", "value": "public"},
+  "table": {"__rl": true, "mode": "list", "value": "users"},
+  "returnAll": false,
   "limit": "100"  // ❌ String
 }
 ```
@@ -341,8 +365,11 @@ const info = get_node({
 **Fix**:
 ```javascript
 {
-  "operation": "executeQuery",
-  "query": "SELECT * FROM users",
+  "resource": "database",
+  "operation": "select",
+  "schema": {"__rl": true, "mode": "list", "value": "public"},
+  "table": {"__rl": true, "mode": "list", "value": "users"},
+  "returnAll": false,
   "limit": 100  // ✅ Number
 }
 ```
@@ -352,11 +379,10 @@ const info = get_node({
 **Error**:
 ```json
 {
-  "type": "type_mismatch",
-  "property": "channel",
-  "message": "Expected string, got number",
-  "expected": "string",
-  "current": 12345
+  "type": "invalid_configuration",
+  "property": "channelId",
+  "message": "Expected object but got number",
+  "fix": "Ensure channelId follows the expected structure for resourceLocator type. Example: {\"mode\":\"id\",\"value\":\"abc123\"}"
 }
 ```
 
@@ -365,7 +391,10 @@ const info = get_node({
 {
   "resource": "message",
   "operation": "post",
-  "channel": 12345  // ❌ Number (even if channel ID)
+  "select": "channel",
+  "channelId": 12345,  // ❌ Number
+  "messageType": "text",
+  "text": "Hello!"
 }
 ```
 
@@ -374,7 +403,10 @@ const info = get_node({
 {
   "resource": "message",
   "operation": "post",
-  "channel": "#general"  // ✅ String (channel name, not ID)
+  "select": "channel",
+  "channelId": {"__rl": true, "mode": "id", "value": "C0123456789"},  // ✅ Resource locator with a string value
+  "messageType": "text",
+  "text": "Hello!"
 }
 ```
 
@@ -454,37 +486,37 @@ const info = get_node({
 
 **Related**: See **n8n Expression Syntax** skill for comprehensive expression guidance
 
-#### Example 1: Missing Curly Braces
+> **Static validation catches expression *format*, not *resolution*.** `validate_workflow` / `n8n_validate_workflow` flag a missing `=` prefix (error) and a bare unwrapped `$json` reference (warning). Both skip this check for all LangChain nodes (`@n8n/n8n-nodes-langchain.*`, e.g. `text` and `systemMessage` of an AI Agent): check the `=` there yourself. `validate_node` flags neither: `"text": "{{ $json.name }}"` is `valid: true` there and is sent as literal text. Of the node names *inside* an expression only the form `$node["Name"].json` with double quotes is checked (error `Referenced node "Name" not found in workflow`). A typo in `$('Name')` or `$node['Name']` (Example 2 below) passes and fails only at *execution* time. A missing property (Examples 3 and 4 below) is never reported: the expression resolves to `null` or stays empty and the run stays green. Backtick template literals with `${...}` interpolation inside `{{ }}` are valid and are **not** flagged (n8n-mcp ≥ 2.63.0).
+
+#### Example 1: Missing `=` Prefix
+
+An expression field whose value contains `{{ }}` but doesn't start with `=` is treated as literal text — this is a real, static error.
 
 **Error**:
 ```json
 {
-  "type": "invalid_expression",
-  "property": "text",
-  "message": "Expressions must be wrapped in {{}}",
-  "current": "$json.name"
+  "type": "error",
+  "property": "assignments.assignments[0].value",
+  "message": "Expression requires = prefix to be evaluated",
+  "current": "{{ $json.name }}"
 }
 ```
 
 **Broken Configuration**:
 ```javascript
 {
-  "resource": "message",
-  "operation": "post",
-  "channel": "#general",
-  "text": "$json.name"  // ❌ Missing {{}}
+  "text": "{{ $json.name }}"  // ❌ Has braces but no leading =
 }
 ```
 
 **Fix**:
 ```javascript
 {
-  "resource": "message",
-  "operation": "post",
-  "channel": "#general",
-  "text": "={{$json.name}}"  // ✅ Wrapped in {{}}
+  "text": "={{ $json.name }}"  // ✅ Leading = makes it an expression
 }
 ```
+
+> A *bare* reference with no braces at all — `"$json.name"` — is a **warning**, not an error ("possible unwrapped expression"); n8n treats it as literal text, so wrap it as `={{ $json.name }}` if you meant to evaluate it. `n8n_autofix_workflow` can add the missing `=` for you.
 
 #### Example 2: Invalid Node Reference
 
@@ -516,15 +548,7 @@ const info = get_node({
 
 #### Example 3: Invalid Property Access
 
-**Error**:
-```json
-{
-  "type": "invalid_expression",
-  "property": "text",
-  "message": "Cannot access property 'user' of undefined",
-  "current": "={{$json.data.user.name}}"
-}
-```
+**Symptom**: no expression error, neither in validation nor in the run; the field becomes `null` or stays empty.
 
 **Broken Configuration**:
 ```javascript
@@ -542,15 +566,7 @@ const info = get_node({
 
 #### Example 4: Webhook Data Access Error
 
-**Error**:
-```json
-{
-  "type": "invalid_expression",
-  "property": "value",
-  "message": "Property 'email' not found in $json",
-  "current": "={{$json.email}}"
-}
-```
+**Symptom**: no expression error, neither in validation nor in the run; the field stays empty.
 
 **Common Gotcha**: Webhook data is under `.body`!
 
@@ -582,6 +598,8 @@ const info = get_node({
 - Copy-pasting from another workflow
 
 **Less common error**
+
+> **Which of these validation actually catches**: a broken *connection* to a missing node (Example 2) is a hard error under every profile — `Connection to non-existent node: "X" from "Y"`. A node reference *inside an expression* (Examples 1 & 3, e.g. `$('Old Name')`) is **not** statically resolved — it fails at execution, not during validation. Only the form `$node["Old Name"]` with double quotes is reported. Fix expression references by hand or with the n8n Expression Syntax skill; fix connection references with `cleanStaleConnections`.
 
 #### Example 1: Deleted Node Reference
 
@@ -672,7 +690,7 @@ n8n_update_partial_workflow({
 
 **What it means**: Configuration works but doesn't follow best practices
 
-**Severity**: Warning (doesn't block execution)
+**Severity**: Warning (doesn't block execution) — surfaces under `ai-friendly` / `strict` only (n8n-mcp ≥ 2.63.0). Error-handling *style* is never a hard error.
 
 **When acceptable**: Development, testing, simple workflows
 
@@ -695,20 +713,27 @@ n8n_update_partial_workflow({
 {
   "resource": "message",
   "operation": "post",
-  "channel": "#alerts"
+  "select": "channel",
+  "channelId": {"__rl": true, "mode": "name", "value": "#alerts"},
+  "messageType": "text",
+  "text": "Alert!"
   // No error handling ⚠️
 }
 ```
 
-**Recommended Fix**:
+**Recommended Fix** (modern `onError`, set at node level):
 ```javascript
 {
-  "resource": "message",
-  "operation": "post",
-  "channel": "#alerts",
-  "continueOnFail": true,
-  "retryOnFail": true,
-  "maxTries": 3
+  "onError": "continueRegularOutput",  // prefer this over deprecated continueOnFail
+  "retryOnFail": true,                 // maxTries defaults to 3 — stating it isn't required
+  "parameters": {
+    "resource": "message",
+    "operation": "post",
+    "select": "channel",
+    "channelId": {"__rl": true, "mode": "name", "value": "#alerts"},
+    "messageType": "text",
+    "text": "Alert!"
+  }
 }
 ```
 
@@ -726,39 +751,36 @@ n8n_update_partial_workflow({
 
 **When to ignore**: Idempotent operations, APIs with their own retry logic
 
-**When to fix**: Flaky external services, production automation
+**When to fix**: Flaky external services, production automation. For a POST or another write, first make sure a repeat cannot create duplicates (idempotency key, upsert); see [FALSE_POSITIVES.md](FALSE_POSITIVES.md), section 2.
 
 ---
 
 ### 7. deprecated
 
-**What it means**: Using old API version or deprecated feature
+**What it means**: Using a genuinely deprecated feature (e.g. `continueOnFail: true` — the validator suggests `onError: 'continueRegularOutput'` instead)
 
-**Severity**: Warning (still works but may stop working in future)
+**Severity**: Warning (still works but may stop working in future) — surfaces under every profile
 
 **When to fix**: Always (eventually)
 
-#### Example 1: Old typeVersion
+#### Example 1: Outdated typeVersion (suggestion, not a deprecation)
 
-**Warning**:
-```json
-{
-  "type": "deprecated",
-  "property": "typeVersion",
-  "message": "typeVersion 1 is deprecated for Slack node, use version 2",
-  "current": 1,
-  "recommended": 2
-}
+Running an older-but-supported `typeVersion` is **normal, supported n8n behavior** — the vast majority of production workflows do. It is now a **suggestion** surfaced only under `ai-friendly` / `strict` (n8n-mcp ≥ 2.63.0), not a deprecation warning, and never an error. A `typeVersion` that *never existed* on a core node is still a hard error (it fails activation).
+
+**Suggestion** (plain-string, `ai-friendly` / `strict`):
+```
+Outdated typeVersion for node "Slack": 1. Latest is 2.3.
 ```
 
-**Fix**:
+**Fix** (optional — only if you want the newer node behavior):
 ```javascript
 {
   "type": "n8n-nodes-base.slack",
-  "typeVersion": 2,  // ✅ Updated
-  // May need to update configuration for new version
+  "typeVersion": 2.3,  // ✅ Updated — may need config changes for the new version
 }
 ```
+
+> `n8n_autofix_workflow` offers `typeversion-upgrade` (to latest, with migration) and `typeversion-correction` (downgrade an *unsupported* version to a real one).
 
 ---
 
@@ -798,17 +820,19 @@ SELECT * FROM users WHERE active = true LIMIT 1000
 
 ### 9. operator_structure
 
-**What it means**: IF/Switch operator structure issues
+**What it means**: The exact shape of an IF/Switch/Filter condition (`singleValue`, `conditions.options` metadata)
 
-**Severity**: Warning
+**Severity**: Not a validation finding (n8n-mcp ≥ 2.63.0)
 
-**Auto-Fix**: ✅ YES - Fixed automatically on workflow save
+**Auto-Fix**: ✅ Only on nodes that an operation of `n8n_update_partial_workflow` touches (`addNode`, `updateNode`, `patchNodeField`). `n8n_create_workflow` stores nodes as given, and updates to other nodes leave a node as it is.
 
-**Rare** (mostly auto-fixed)
+Validation **accepts** a condition whether or not `singleValue` and the `conditions.options` sub-fields are present. The run is stricter: without `singleValue` and with `rightValue: ""` a unary operator of type boolean, number, dateTime, array or object fails under strict validation ("Wrong type: '' is a string but was expecting a boolean", run on n8n 2.50.6 with IF 2.2). The sanitizer still tidies these into the canonical form on touched nodes, but write them explicitly, because it does not run on create or on untouched nodes. The before/after below is what the sanitizer produces, **not** something the validator errors on.
 
-#### Fixed Automatically: Binary Operators
+**Still real errors** (these are *not* auto-fixed — they change behavior): a legacy or made-up operator name (e.g. `smaller`, `isEmpty`, `greaterThan`; the current names are `lt`, `empty`, `gt`) inside a v2 structure (`"Operation 'smaller' is not valid for type 'string'"`), a v1-shaped `conditions` object on a v2 node (silently evaluates true), and a filter object without the inner `conditions` array. An empty array (`conditions: []`) is **not** reported: with `combinator: "and"` every item takes the true branch, with `"or"` the false branch.
 
-**Before** (you create this):
+#### Normalized on Save: Binary Operators
+
+**Before** (you send this in `addNode` or `updateNode`):
 ```javascript
 {
   "type": "boolean",
@@ -826,15 +850,15 @@ SELECT * FROM users WHERE active = true LIMIT 1000
 }
 ```
 
-**You don't need to do anything** - this is fixed on save!
+On a node sent with `n8n_create_workflow` this is **not** corrected: leave `singleValue` out yourself.
 
-#### Fixed Automatically: Unary Operators
+#### Normalized on Save: Unary Operators
 
 **Before**:
 ```javascript
 {
   "type": "boolean",
-  "operation": "isEmpty"
+  "operation": "empty"
   // Missing singleValue ❌
 }
 ```
@@ -843,12 +867,74 @@ SELECT * FROM users WHERE active = true LIMIT 1000
 ```javascript
 {
   "type": "boolean",
-  "operation": "isEmpty",
+  "operation": "empty",
   "singleValue": true  // ✅ Added automatically
 }
 ```
 
-**What you should do**: Trust auto-sanitization, don't manually fix these!
+**What you should do**: Write `"singleValue": true` explicitly on every unary operator. At run time only string operators work without it, and only touched nodes get it added.
+
+---
+
+## patchNodeField Errors
+
+**What it means**: A `patchNodeField` operation failed during `n8n_update_partial_workflow`
+
+The `patchNodeField` operation is strict by design — it errors instead of silently continuing when something is wrong. This catches mistakes early but means you need to handle these specific error cases.
+
+### Error: Find string not found
+
+The patch's `find` value doesn't exist in the target field. This usually means the content was already changed, or the find string has a typo.
+
+```
+patchNodeField: find string not found in field "parameters.jsCode"
+```
+
+**How to fix**: Double-check the exact string. Use `n8n_get_workflow` to inspect the current field value. Whitespace and line endings matter — if unsure, use `regex: true` with `\s+` for flexible whitespace matching.
+
+### Error: Ambiguous match (multiple occurrences)
+
+The find string appears more than once in the field. Without `replaceAll: true`, this is treated as ambiguous and rejected.
+
+```
+patchNodeField: find string matches 3 times in field "parameters.jsCode" — set replaceAll: true to replace all, or use a more specific find string
+```
+
+**How to fix**: Either set `replaceAll: true` if you want to replace all occurrences, or make your find string more specific to match only the intended location.
+
+### Error: Invalid regex pattern
+
+When `regex: true`, the pattern is validated for correctness and safety.
+
+```
+patchNodeField: invalid or unsafe regex pattern
+```
+
+**How to fix**: Check regex syntax. Nested quantifiers like `(a+)+` and overlapping alternations like `(\w|\d)+` are rejected as ReDoS risks. Simplify the pattern.
+
+---
+
+## Auto-Sanitization: What It CANNOT Fix
+
+Auto-sanitization handles operator structure (binary/unary `singleValue`, IF/Switch metadata) automatically on nodes touched by `n8n_update_partial_workflow`. It does **not** fix these — you must handle them manually:
+
+### Broken Connections
+
+References to non-existent nodes.
+
+**Solution**: Use the `cleanStaleConnections` operation in `n8n_update_partial_workflow`.
+
+### Branch Count Mismatches
+
+3 Switch rules but only 2 output connections.
+
+**Solution**: Add missing connections or remove extra rules.
+
+### Paradoxical Corrupt States
+
+API returns corrupt data but rejects updates.
+
+**Solution**: Create a new workflow and move the nodes over. Never change the database by hand.
 
 ---
 
@@ -860,11 +946,13 @@ SELECT * FROM users WHERE active = true LIMIT 1000
 
 **Solution**:
 ```javascript
-// Step 1: Minimal valid config
+// Step 1: Required fields plus every field that steers the behaviour
 let config = {
   resource: "message",
   operation: "post",
-  channel: "#general",
+  select: "channel",
+  channelId: {__rl: true, mode: "name", value: "#general"},
+  messageType: "text",
   text: "Hello"
 };
 
@@ -872,10 +960,11 @@ validate_node({nodeType: "nodes-base.slack", config, profile: "runtime"});
 // ✅ Valid
 
 // Step 2: Add features one by one
-config.attachments = [...];
+config.otherOptions = {includeLinkToWorkflow: false};
 validate_node({nodeType: "nodes-base.slack", config, profile: "runtime"});
 
-config.blocks = [...];
+config.messageType = "block";
+config.blocksUi = '={{ { "blocks": [{ "type": "divider" }] } }}';  // text stays as the notification fallback
 validate_node({nodeType: "nodes-base.slack", config, profile: "runtime"});
 ```
 
@@ -885,7 +974,7 @@ validate_node({nodeType: "nodes-base.slack", config, profile: "runtime"});
 
 **Solution**:
 ```javascript
-const result = validate_node_operation({...});
+const result = validate_node({...});
 
 // 1. Fix errors (must fix)
 result.errors.forEach(error => {
@@ -927,14 +1016,14 @@ info.properties.forEach(prop => {
 ## Summary
 
 **Most Common Errors**:
-1. `missing_required` (45%) - Always check get_node
-2. `invalid_value` (28%) - Check allowed values
-3. `type_mismatch` (12%) - Use correct data types
-4. `invalid_expression` (8%) - Use Expression Syntax skill
-5. `invalid_reference` (5%) - Clean stale connections
+1. `missing_required` - Always check get_node
+2. `invalid_value` - Check allowed values
+3. `type_mismatch` - Use correct data types
+4. `invalid_expression` - Use Expression Syntax skill
+5. `invalid_reference` - Clean stale connections
 
 **Auto-Fixed**:
-- `operator_structure` - Trust auto-sanitization!
+- `operator_structure` - only on nodes touched by `n8n_update_partial_workflow`; write the canonical form yourself on create
 
 **Related Skills**:
 - **[SKILL.md](SKILL.md)** - Main validation guide

@@ -13,13 +13,17 @@ In n8n Code nodes, you access data from previous nodes using built-in variables 
 2. **`$input.first()`** - Very common - Single item operations
 3. **`$input.item`** - Common - Each Item mode only
 4. **`$node["NodeName"].json`** - Specific node references
-5. **`$json`** - Direct current item (legacy, use `$input` instead)
+5. **`$json`** - The current item in Each Item mode, only the FIRST item in All Items mode (legacy, use `$input` instead)
+
+> **Native first.** These patterns show how to read data once a Code node passed the gate in SKILL.md. Several
+> examples here (filter, sort and limit, dedupe, sum, grouping) are native-node jobs in a real workflow: Filter,
+> Sort + Limit, Remove Duplicates, Summarize. Use them as Code idioms, not as a reason to add a Code node.
 
 ---
 
 ## Pattern 1: $input.all() - Process All Items
 
-**Usage**: Most common pattern for batch processing
+**Usage**: Most common pattern for batch processing (All Items mode only)
 
 **When to use:**
 - Processing multiple records
@@ -160,7 +164,7 @@ return unique;
 
 ## Pattern 2: $input.first() - Get First Item
 
-**Usage**: Very common for single-item operations
+**Usage**: Very common for single-item operations (All Items mode only)
 
 **When to use:**
 - Previous node returns single object
@@ -282,7 +286,9 @@ return matching;
 - Per-item API calls or validations
 - Item-specific error handling
 
-**IMPORTANT**: Only use in "Each Item" mode. Will be undefined in "All Items" mode.
+**IMPORTANT**: Only use in "Each Item" mode. In "All Items" mode `$input.item` and `$json` exist, but mean the FIRST item only, so the other items are silently ignored.
+
+**The other way round**: `$input.first()`, `$input.all()`, `$input.last()` and `$input.itemMatching()` anywhere in Each Item code are rejected before the code runs ("Can't use .first() here", "This is only available in 'Run Once for All Items' mode"), even inside try/catch. Other nodes stay reachable: `$('Other Node').first()` works, and `$('Other Node').item` gives the paired item.
 
 ### Basic Usage
 
@@ -293,12 +299,13 @@ const data = currentItem.json;
 
 console.log('Processing item:', data.id);
 
-return [{
+// Each Item mode: return one object, not an array (an array fails)
+return {
   json: {
     ...data,
     processed: true
   }
-}];
+};
 ```
 
 ### Example 1: Add Processing Metadata
@@ -306,14 +313,14 @@ return [{
 ```javascript
 const item = $input.item;
 
-return [{
+return {
   json: {
     ...item.json,
     processed: true,
     processedAt: new Date().toISOString(),
     processingDuration: Math.random() * 1000  // Simulated duration
   }
-}];
+};
 ```
 
 ### Example 2: Per-Item Validation
@@ -329,13 +336,13 @@ if (!data.email) errors.push('Email required');
 if (!data.name) errors.push('Name required');
 if (data.age && data.age < 18) errors.push('Must be 18+');
 
-return [{
+return {
   json: {
     ...data,
     valid: errors.length === 0,
     errors: errors.length > 0 ? errors : undefined
   }
-}];
+};
 ```
 
 ### Example 3: Item-Specific API Call
@@ -345,18 +352,20 @@ const item = $input.item;
 const userId = item.json.userId;
 
 // Make API call specific to this item
-const response = await $helpers.httpRequest({
+const response = await this.helpers.httpRequest({
   method: 'GET',
   url: `https://api.example.com/users/${userId}/details`
 });
 
-return [{
+return {
   json: {
     ...item.json,
     details: response
   }
-}];
+};
 ```
+
+> ⚠️ **Use `this.helpers.httpRequest`, not `$helpers`.** In the Code node's task-runner sandbox (default since n8n v2.0) the bare `$helpers` global is undefined — `$helpers.httpRequest()` throws `ReferenceError: $helpers is not defined`. **For authenticated APIs, don't extend this pattern.** `this.helpers.httpRequestWithAuthentication` exists as a function, but the call throws `UnsupportedFunctionError`. Use an HTTP Request node with the credential attached, or delegate to a sub-workflow whose HTTP Request node holds the credential. For anything beyond a trivial unauthenticated GET, prefer the HTTP Request node anyway. See ERROR_PATTERNS.md Error #6.
 
 ### Example 4: Conditional Processing
 
@@ -366,21 +375,21 @@ const data = item.json;
 
 // Process based on item type
 if (data.type === 'premium') {
-  return [{
+  return {
     json: {
       ...data,
       discount: 0.20,
       tier: 'premium'
     }
-  }];
+  };
 } else {
-  return [{
+  return {
     json: {
       ...data,
       discount: 0.05,
       tier: 'standard'
     }
-  }];
+  };
 }
 ```
 
@@ -410,19 +419,22 @@ return [{
 }];
 ```
 
+`$node["Name"].json` is always a single item (in Run Once for All Items the first one). If the node returned several
+items, for example rows from a database, read them all with `$('Name').all()`.
+
 ### Example 1: Combine Multiple Sources
 
 ```javascript
 // Reference multiple nodes
 const webhook = $node["Webhook"].json;
-const database = $node["Postgres"].json;
+const dbRows = $('Postgres').all();   // one item per row
 const api = $node["HTTP Request"].json;
 
 return [{
   json: {
     combined: {
       webhook: webhook.body,
-      dbRecords: database.length,
+      dbRecords: dbRows.length,
       apiResponse: api.status
     },
     processedAt: new Date().toISOString()
@@ -433,8 +445,8 @@ return [{
 ### Example 2: Compare Across Nodes
 
 ```javascript
-const oldData = $node["Get Old Data"].json;
-const newData = $node["Get New Data"].json;
+const oldData = $('Get Old Data').all().map(item => item.json);
+const newData = $('Get New Data').all().map(item => item.json);
 
 // Compare
 const changes = {
@@ -461,25 +473,22 @@ return [{
 ### Example 3: Access Node Metadata
 
 ```javascript
-// Get data from specific execution path
-const ifTrueBranch = $node["IF True"].json;
-const ifFalseBranch = $node["IF False"].json;
+// Use whichever branch executed. Reading a node that did not run throws
+// "Node 'IF False' hasn't been executed", so check isExecuted first.
+const branch = $('IF True').isExecuted ? $('IF True') : $('IF False');
 
-// Use whichever branch executed
-const result = ifTrueBranch || ifFalseBranch || {};
-
-return [{json: result}];
+return [{json: branch.first().json}];
 ```
 
 ---
 
 ## Critical: Webhook Data Structure
 
-**MOST COMMON MISTAKE**: Forgetting webhook data is nested under `.body`
+**Common mistake**: Forgetting that the webhook payload is nested under `.body`
 
 ### The Problem
 
-Webhook node wraps all incoming data under a `body` property. This catches many developers by surprise.
+The Webhook node puts the request body under a `body` property. Query parameters are next to it in `query`, headers in `headers`, not inside `body`.
 
 ### Structure
 
@@ -494,13 +503,17 @@ Webhook node wraps all incoming data under a `body` property. This catches many 
   "params": {},
   "query": {},
   "body": {
-    // ← YOUR DATA IS HERE
+    // ← THE REQUEST BODY IS HERE (query parameters are in "query" above)
     "name": "Alice",
     "email": "alice@example.com",
     "message": "Hello!"
-  }
+  },
+  "webhookUrl": "...",
+  "executionMode": "..."
 }
 ```
+
+There is no `method` and no `url` key.
 
 ### Wrong vs Right
 
@@ -545,7 +558,8 @@ return [{
     // Metadata
     receivedAt: new Date().toISOString(),
     contentType: contentType,
-    authenticated: !!apiKey
+    hasApiKey: !!apiKey  // Says only that a key was sent, not that it is valid.
+    // Real authentication belongs in the Webhook node's Authentication setting (credential)
   }
 }];
 ```
@@ -567,9 +581,9 @@ return [{
     userAgent: webhook.headers['user-agent'],
     contentType: webhook.headers['content-type'],
 
-    // Request metadata
-    method: webhook.method,  // POST, GET, etc.
-    url: webhook.url
+    // Request metadata (the output has no method or url key)
+    webhookUrl: webhook.webhookUrl,
+    executionMode: webhook.executionMode
   }
 }];
 ```
@@ -604,10 +618,10 @@ const signature = $json.headers['x-signature'];
 
 ```
 Do you need ALL items from previous node?
-├─ YES → Use $input.all()
+├─ YES → Use $input.all() (All Items mode)
 │
 └─ NO → Do you need just the FIRST item?
-    ├─ YES → Use $input.first()
+    ├─ YES → Use $input.first() (All Items mode)
     │
     └─ NO → Are you in "Each Item" mode?
         ├─ YES → Use $input.item
@@ -626,7 +640,7 @@ Do you need ALL items from previous node?
 | Process each independently | `$input.item` | `$input.item.json` (Each Item mode) |
 | Combine two nodes | `$node["Name"]` | `$node["API"].json` |
 | Filter array | `$input.all()` | `allItems.filter(i => i.json.active)` |
-| Transform single object | `$input.first()` | `{...input.first().json, new: true}` |
+| Transform single object | `$input.first()` | `{...$input.first().json, new: true}` |
 | Webhook data | `$input.first()` | `$input.first().json.body` |
 
 ---
@@ -636,10 +650,10 @@ Do you need ALL items from previous node?
 ### Mistake 1: Using $json Without Context
 
 ```javascript
-// ❌ WRONG: $json is ambiguous
+// ❌ AMBIGUOUS: in All Items mode $json is the first item only, in Each Item mode the current one
 const value = $json.field;
 
-// ✅ CORRECT: Be explicit
+// ✅ CORRECT in All Items mode: Be explicit (in Each Item mode: $input.item.json.field)
 const value = $input.first().json.field;
 ```
 
@@ -657,8 +671,8 @@ const names = items.map(item => item.json.name);
 ### Mistake 3: Using $input.item in All Items Mode
 
 ```javascript
-// ❌ WRONG: $input.item is undefined in "All Items" mode
-const data = $input.item.json;  // Error!
+// ❌ WRONG: in "All Items" mode $input.item is only the FIRST item
+const data = $input.item.json;  // No error, but all other items are ignored
 
 // ✅ CORRECT: Use appropriate method
 const data = $input.first().json;  // Or $input.all()
@@ -677,8 +691,8 @@ if (items.length === 0) {
 }
 const first = items[0].json;
 
-// ✅ ALSO CORRECT: Use $input.first()
-const first = $input.first().json;  // Built-in safety
+// ✅ ALSO CORRECT: $input.first() with optional chaining
+const first = $input.first()?.json;  // Without ?. it throws on an empty input
 ```
 
 ### Mistake 5: Modifying Original Data
@@ -705,21 +719,10 @@ return items.map(item => ({
 
 ### Pattern: Pagination Handling
 
-```javascript
-const currentPage = $input.all();
-const pageNumber = $node["Set Page"].json.page || 1;
-
-// Combine with previous pages
-const allPreviousPages = $node["Accumulator"]?.json.accumulated || [];
-
-return [{
-  json: {
-    accumulated: [...allPreviousPages, ...currentPage],
-    currentPage: pageNumber,
-    totalItems: allPreviousPages.length + currentPage.length
-  }
-}];
-```
+Don't accumulate pages in Code. HTTP Request's pagination option fetches every page and returns the combined items
+(page-number, offset, cursor and next-URL APIs, with a page cap): see `n8n-node-configuration` → NATIVE_NODES.md →
+"HTTP Request pagination". Paging in Code is only for an API whose next-page rule the option can't express, and then it
+is a loop exception with a `Why Code:` note.
 
 ### Pattern: Conditional Node Reference
 
@@ -741,22 +744,23 @@ return [{json: data}];
 
 ### Pattern: Multi-Node Aggregation
 
+Native first: a Merge node in `append` mode (set `numberInputs` to the branch count) collects branch outputs without
+code. It doesn't wait for a branch that never runs (run on n8n 2.50.6), so optional sources alone are no reason for code.
+Reach for this pattern only when the sources can't all be wired into one Merge.
+
 ```javascript
 // Collect data from multiple named nodes
 const sources = ['Source1', 'Source2', 'Source3'];
 const allData = [];
 
 for (const source of sources) {
-  const nodeData = $node[source]?.json;
-  if (nodeData) {
-    allData.push({
-      source,
-      data: nodeData
-    });
+  if (!$(source).isExecuted) continue;   // reading a node that did not run throws
+  for (const item of $(source).all()) {
+    allData.push({json: {source, data: item.json}});
   }
 }
 
-return allData.map(item => ({json: item}));
+return allData;
 ```
 
 ---
@@ -769,10 +773,10 @@ return allData.map(item => ({json: item}));
 3. `$input.item` - Each Item mode processing
 
 **Critical Rule**:
-- Webhook data is under `.body` property
+- The webhook payload is under `.body`, query parameters under `.query`
 
 **Best Practice**:
-- Be explicit: Use `$input.first().json.field` instead of `$json.field`
+- Be explicit: Use `$input.first().json.field` instead of `$json.field` (Each Item mode: `$input.item.json.field`)
 - Always check for null/undefined
 - Use appropriate method for your mode (All Items vs Each Item)
 
@@ -780,3 +784,116 @@ return allData.map(item => ({json: item}));
 - [SKILL.md](SKILL.md) - Overview and quick start
 - [COMMON_PATTERNS.md](COMMON_PATTERNS.md) - Production patterns
 - [ERROR_PATTERNS.md](ERROR_PATTERNS.md) - Avoid common mistakes
+
+---
+
+## Mode Performance: Why "All Items" Is Faster
+
+Mode choice is the single biggest performance lever in a Code node, and the reason generalizes to the rest of your workflow. Every time n8n hands items to a *per-item* execution context it pays a setup cost. Measured on an n8n 2.x instance (small records, ~10k items):
+
+| What runs per item | Approx. cost | Why |
+|---|---|---|
+| Code **All Items** (one run for the whole set) | ~0.02 ms/item | one context setup, then plain JS — the loop is free |
+| Expression in any node (IF / Set / etc.) | ~0.2 ms/item | a light eval context per item |
+| Code **Each Item** | ~0.6 ms/item | a full code sandbox per item — ~3× an expression, ~25–30× All Items |
+
+So `Run Once for Each Item` over 10k items is ~6 s of pure overhead vs ~0.2 s for the same logic in `Run Once for All Items`. Use Each Item only when an item genuinely needs isolating (independent error handling, or a per-item API call you can't batch); otherwise loop *inside* one All Items node.
+
+Two corollaries you will hit constantly:
+
+- **Expression complexity is essentially free.** An elaborate `{{ }}` measures the same as a trivial one — ~90% of the cost is n8n building the per-item context, not running your code. Don't simplify expressions for speed; reduce the *number* of per-item boundaries instead.
+- **Every node→node hop re-copies all items** (~0.05 ms/item per hop). Six chained All Items Code nodes cost ~7× a single node doing the same six steps. On a measured hot path (thousands of items, transform-bound) that makes one All Items node the heavy all-items exception, recorded in its `Why Code:` note; below that, native nodes win on readability. Never build a chain of *Each Item* Code nodes, where the per-item tax multiplies by node count (a 6-node Each-Item chain over 2k items ≈ 7 s).
+
+**Scale check:** below a few hundred items this is all sub-100 ms and not worth a thought, and most real workflows are dominated by I/O (HTTP / DB / Sheets round-trips) that dwarfs node overhead. Reach for these rules on the hot path — large item counts with little I/O — not everywhere.
+
+---
+
+## Production Gotchas
+
+Hard-won lessons from real-world n8n workflow deployments.
+
+### SplitInBatches Loop Semantics
+
+The SplitInBatches node has two outputs — and the naming is counterintuitive:
+- `main[0]` = **done** — fires ONCE after all batches are processed
+- `main[1]` = **each batch** — fires for every batch (this is the loop body)
+
+The done output carries **all** items the loop body sent back, so connect it directly to the next node. A **Limit 1** there drops all but the first item: add it only when the next step should run once and does not need the items.
+
+### SplitInBatches: Iteration Count Is the Cost
+
+Each loop iteration re-executes the entire loop body through the workflow engine — ~0.8 ms per iteration of pure overhead, on top of whatever the body does. Total ≈ `⌈items / batchSize⌉ × (~0.8 ms + body cost)`:
+
+- `batchSize: 1` over N items pays that N times — it's the loop equivalent of *Run Once for Each Item* (and if the body has several nodes, each iteration re-pays all of them).
+- Raising `batchSize` cuts iterations proportionally; the body still sees every item. Use the **largest batch your real constraint allows** (API rate limit, page size, memory). If you don't need batching at all, don't loop — process the whole set in one All Items node.
+
+### Cross-Iteration Data Accumulation
+
+After a SplitInBatches loop, `$('Node Inside Loop').all()` returns **ONLY the last iteration's items**, not cumulative results. This silently drops data from all but the final batch.
+
+**Fix**: Read the results from the loop's done output: it carries every item the loop body sent back. Only for data that is not in those items, use workflow static data to accumulate across iterations:
+
+```javascript
+// BEFORE the loop (reset accumulator):
+const staticData = $getWorkflowStaticData('global');
+staticData.results = [];
+return $input.all();
+
+// INSIDE the loop body (accumulate):
+const staticData = $getWorkflowStaticData('global');
+const results = [];
+for (const item of $input.all()) {
+  const processed = { /* ... */ };
+  results.push({ json: processed });
+  staticData.results.push(processed);
+}
+return results;
+
+// AFTER the loop (read accumulated data):
+const staticData = $getWorkflowStaticData('global');
+const allResults = staticData.results || [];
+// Now aggregate across ALL iterations
+```
+
+### pairedItem for New Output Items
+
+When creating new items that don't map 1:1 to input items, include `pairedItem` — otherwise downstream Set nodes fail with `paired_item_no_info`:
+
+```javascript
+const results = [];
+for (let i = 0; i < $input.all().length; i++) {
+  const item = $input.all()[i];
+  results.push({
+    json: { /* new data */ },
+    pairedItem: { item: i }
+  });
+}
+return results;
+```
+
+### Correct Node Reference Syntax
+
+```javascript
+// ❌ WRONG - .json directly on node reference
+const data = $('HTTP Request').json;
+
+// ✅ CORRECT - call .first() then access .json
+const data = $('HTTP Request').first().json;
+
+// ✅ Also correct - get all items
+const allData = $('HTTP Request').all();
+```
+
+### Float Precision for Price/Currency Comparison
+
+When comparing prices or currency values, floating point noise can cause false positives. Round to cents:
+
+```javascript
+// ❌ Unreliable - float comparison
+if (newPrice !== oldPrice) { /* triggers on noise */ }
+
+// ✅ Reliable - compare at cent level
+if (Math.round(newPrice * 100) !== Math.round(oldPrice * 100)) {
+  // Real price change detected
+}
+```

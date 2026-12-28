@@ -21,7 +21,7 @@ Teaches how to use n8n-mcp MCP server tools correctly for efficient workflow bui
 
 ## File Count
 
-5 files, ~1,150 lines total
+6 files
 
 ## Priority
 
@@ -29,7 +29,7 @@ Teaches how to use n8n-mcp MCP server tools correctly for efficient workflow bui
 
 ## Dependencies
 
-**n8n-mcp tools**: All of them! (40+ tools)
+**n8n-mcp tools**: All of them
 
 **Related skills**:
 - n8n Expression Syntax (write expressions for workflows)
@@ -45,15 +45,15 @@ Teaches how to use n8n-mcp MCP server tools correctly for efficient workflow bui
 - Validation profiles (minimal/runtime/ai-friendly/strict)
 - Smart parameters (branch, case for multi-output nodes)
 - Auto-sanitization system
-- Workflow management (15 operation types)
+- Workflow management (21 operation types)
 - AI connection types (8 types)
 
 ### Tool Categories
-- Node Discovery (search, list, essentials, info)
-- Configuration Validation (minimal, operation, workflow)
+- Node Discovery (search_nodes, get_node with detail levels and modes)
+- Configuration Validation (validate_node modes minimal/full, whole workflow)
 - Workflow Management (create, update, validate)
-- Template Library (search, get)
-- Documentation (tools, database stats)
+- Template Library (search, get, deploy)
+- Documentation (tools, AI agent and Code node guides)
 
 ## Evaluations
 
@@ -61,7 +61,7 @@ Teaches how to use n8n-mcp MCP server tools correctly for efficient workflow bui
 1. **eval-001**: Tool selection (search_nodes)
 2. **eval-002**: nodeType format (nodes-base.* prefix)
 3. **eval-003**: Validation workflow (profiles)
-4. **eval-004**: essentials vs info (5KB vs 100KB)
+4. **eval-004**: standard vs full detail (1-2KB vs 3-8KB)
 5. **eval-005**: Smart parameters (branch, case)
 
 ## Key Features
@@ -70,21 +70,22 @@ Teaches how to use n8n-mcp MCP server tools correctly for efficient workflow bui
 ✅ **Common Patterns**: Most effective tool usage sequences
 ✅ **Format Guidance**: nodeType format differences explained
 ✅ **Smart Parameters**: Semantic branch/case routing for multi-output nodes
-✅ **Auto-Sanitization**: Explains automatic validation fixes
-✅ **Comprehensive**: Covers all 40+ MCP tools
+✅ **Auto-Sanitization**: Explains which nodes are completed automatically
+✅ **Comprehensive**: Covers all MCP tools
 
 ## Files
 
-- **SKILL.md** (480 lines) - Core tool usage guide
-- **SEARCH_GUIDE.md** (220 lines) - Node discovery tools
-- **VALIDATION_GUIDE.md** (250 lines) - Validation tools and profiles
-- **WORKFLOW_GUIDE.md** (200 lines) - Workflow management
+- **SKILL.md** - Core tool usage guide
+- **SEARCH_GUIDE.md** - Node discovery tools
+- **VALIDATION_GUIDE.md** - Validation tools and profiles
+- **WORKFLOW_GUIDE.md** - Workflow management
+- **OPERATIONS_GUIDE.md** - Templates, data tables, self-help tools
 - **README.md** (this file) - Skill metadata
 
 ## What You'll Learn
 
 - Correct nodeType formats (nodes-base.* for search tools)
-- When to use get_node_essentials vs get_node_info
+- When to use get_node vs get_node({detail: "full"})
 - How to use validation profiles effectively
 - Smart parameters for multi-output nodes (IF/Switch)
 - Common tool usage patterns and workflows
@@ -96,4 +97,4 @@ Teaches how to use n8n-mcp MCP server tools correctly for efficient workflow bui
 ---
 
 **Part of**: n8n-skills repository
-**Conceived by**: Romuald Członkowski - [www.aiadvisors.pl/en](https://www.aiadvisors.pl/en)
+**Conceived by**: Romuald Członkowski - [aiadvisors.pl/en](https://aiadvisors.pl/en)

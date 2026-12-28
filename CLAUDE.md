@@ -345,5 +345,5 @@ soll, bevor sie rausgehen, eignet sich zusätzlich ein Outlook- oder Gmail-**Ent
 ## Geladene Skills
 **Am Anfang (Tag 1):** `idee-klaeren`: Vorhaben mit der Person klären → klarer Bau-Auftrag (Steckbrief); Ideen-Menü in `docs/tourismus-ideen.md` · `grill-me`: Härtetest für einen **fertigen** Plan (nach dem Steckbrief einmal anbieten, sonst auf Wunsch).
 **Bootcamp-Themen:** `meetingnotizen`, `mail-triage-entwuerfe`, `bericht-zeitgesteuert`, `terminkoordination`, `daten-visualisieren`, `praesentation`, `m365-google-freigaben`.
-**n8n:** `n8n-mcp-tools-expert`, `n8n-workflow-patterns`, `n8n-node-configuration`, `n8n-expression-syntax`, `n8n-validation-expert`, `n8n-code-javascript`, `n8n-code-python` (von czlonkowski/n8n-skills) · `n8n-testdaten`, `n8n-dokumentation`, `n8n-security-audit`, `n8n-pruefbericht`
+**n8n:** `n8n-mcp-tools-expert`, `n8n-workflow-patterns`, `n8n-node-configuration`, `n8n-expression-syntax`, `n8n-validation-expert`, `n8n-error-handling`, `n8n-subworkflows`, `n8n-agents`, `n8n-binary-and-data`, `n8n-code-javascript`, `n8n-code-python`, `n8n-code-tool` (von czlonkowski/n8n-skills, angepasst) · `n8n-testdaten`, `n8n-dokumentation`, `n8n-security-audit`, `n8n-pruefbericht`
 **Frontend/Backend (optional):** `frontend-build`, `frontend-scaffold`, `backend-fastapi`; lauffähige Beispiele in `frontend-starter/` und `backend-example/`.

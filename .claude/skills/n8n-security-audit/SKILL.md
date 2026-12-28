@@ -18,7 +18,7 @@ description: Security-Checkliste vor Workflow-Aktivierung und erweiterter Securi
 - [ ] Webhook-Path nicht erratbar (kein `/test` oder `/webhook`), auf der zentralen Bootcamp-n8n mit eigenem Kürzel (z. B. `mk-anfragen`)
 
 ## Fehlerbehandlung
-- [ ] Error-Handling für HTTP Request Nodes (Continue on Fail oder Error Workflow)
+- [ ] Error-Handling für HTTP Request Nodes (`onError` am Node oder Error Workflow)
 - [ ] Keine unbehandelten Branches (IF/Switch: alle Pfade haben ein Ziel)
 - [ ] Bei kritischen Workflows: Error Workflow konfiguriert
 

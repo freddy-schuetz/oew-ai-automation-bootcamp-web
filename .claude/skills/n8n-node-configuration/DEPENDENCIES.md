@@ -43,7 +43,7 @@ Deep dive into n8n property dependencies and displayOptions mechanism.
 **Show field when condition matches**:
 ```javascript
 {
-  "name": "body",
+  "name": "contentType",
   "displayOptions": {
     "show": {
       "sendBody": [true]
@@ -52,7 +52,7 @@ Deep dive into n8n property dependencies and displayOptions mechanism.
 }
 ```
 
-**Meaning**: Show `body` when `sendBody = true`
+**Meaning**: Show `contentType` when `sendBody = true`
 
 #### hide (Less Common)
 
@@ -74,19 +74,21 @@ Deep dive into n8n property dependencies and displayOptions mechanism.
 
 ```javascript
 {
-  "name": "body",
+  "name": "jsonBody",
   "displayOptions": {
     "show": {
       "sendBody": [true],
-      "method": ["POST", "PUT", "PATCH"]
+      "contentType": ["json"],
+      "specifyBody": ["json"]
     }
   }
 }
 ```
 
-**Meaning**: Show `body` when:
+**Meaning**: Show `jsonBody` when:
 - `sendBody = true` AND
-- `method IN (POST, PUT, PATCH)`
+- `contentType = json` AND
+- `specifyBody = json`
 
 **All conditions must match** (AND logic)
 
@@ -127,9 +129,9 @@ Deep dive into n8n property dependencies and displayOptions mechanism.
   "default": false
 }
 
-// Field: body (depends on sendBody)
+// Field: contentType (depends on sendBody)
 {
-  "name": "body",
+  "name": "contentType",
   "displayOptions": {
     "show": {
       "sendBody": [true]
@@ -140,8 +142,8 @@ Deep dive into n8n property dependencies and displayOptions mechanism.
 
 **Flow**:
 1. User sees sendBody checkbox
-2. When checked → body field appears
-3. When unchecked → body field hides
+2. When checked → contentType and the body fields appear
+3. When unchecked → contentType and the body fields hide
 
 ### Pattern 2: Resource/Operation Cascade
 
@@ -151,7 +153,7 @@ Deep dive into n8n property dependencies and displayOptions mechanism.
 ```javascript
 // Operation: post
 {
-  "name": "channel",
+  "name": "select",
   "displayOptions": {
     "show": {
       "resource": ["message"],
@@ -162,7 +164,7 @@ Deep dive into n8n property dependencies and displayOptions mechanism.
 
 // Operation: update
 {
-  "name": "messageId",
+  "name": "ts",
   "displayOptions": {
     "show": {
       "resource": ["message"],
@@ -174,38 +176,35 @@ Deep dive into n8n property dependencies and displayOptions mechanism.
 
 **Flow**:
 1. User selects resource="message"
-2. User selects operation="post" → sees channel
-3. User changes to operation="update" → channel hides, messageId shows
+2. User selects operation="post" → sees select, then channelId or user
+3. User changes to operation="update" → select hides, ts shows (channelId stays)
 
 ### Pattern 3: Type-Specific Configuration
 
 **Use case**: Different types need different fields
 
-**Example**: IF node conditions
+**Example**: IF node conditions (v2+)
 ```javascript
-// String operations
+// Binary string operation: rightValue is compared
 {
-  "name": "value2",
-  "displayOptions": {
-    "show": {
-      "conditions.string.0.operation": ["equals", "notEquals", "contains"]
-    }
-  }
+  "leftValue": "={{ $json.status }}",
+  "rightValue": "active",
+  "operator": {"type": "string", "operation": "equals"}  // also notEquals, contains
 }
 
-// Unary operations (isEmpty) don't show value2
+// Unary operation (empty, notEmpty): rightValue is not used
 {
-  "displayOptions": {
-    "hide": {
-      "conditions.string.0.operation": ["isEmpty", "isNotEmpty"]
-    }
-  }
+  "leftValue": "={{ $json.email }}",
+  "rightValue": "",
+  "operator": {"type": "string", "operation": "empty", "singleValue": true}
 }
 ```
 
+The operator inside each condition decides which values count; there is no separate parameter per type.
+
 ### Pattern 4: Method-Specific Fields
 
-**Use case**: HTTP methods have different options
+**Use case**: HTTP requests need different fields
 
 **Example**: HTTP Request
 ```javascript
@@ -219,17 +218,19 @@ Deep dive into n8n property dependencies and displayOptions mechanism.
   }
 }
 
-// Body (only certain methods)
+// Form fields (only for one body type)
 {
-  "name": "body",
+  "name": "bodyParameters",
   "displayOptions": {
     "show": {
       "sendBody": [true],
-      "method": ["POST", "PUT", "PATCH", "DELETE"]
+      "contentType": ["multipart-form-data"]
     }
   }
 }
 ```
+
+`sendBody` itself is visible for every method, also for GET. Set it for POST, PUT and PATCH (and DELETE where the API wants a body).
 
 ---
 
@@ -281,7 +282,7 @@ get_node({
 ```javascript
 {
   "method": "POST"
-  // → sendBody becomes visible
+  // sendBody is visible, default false
 }
 ```
 
@@ -290,7 +291,7 @@ get_node({
 {
   "method": "POST",
   "sendBody": true
-  // → body field becomes visible AND required
+  // → contentType becomes visible
 }
 ```
 
@@ -299,10 +300,10 @@ get_node({
 {
   "method": "POST",
   "sendBody": true,
-  "body": {
-    "contentType": "json"
-    // → content field becomes visible AND required
-  }
+  "contentType": "json",
+  // → specifyBody becomes visible
+  "specifyBody": "json"
+  // → jsonBody becomes visible
 }
 ```
 
@@ -311,40 +312,40 @@ get_node({
 {
   "method": "POST",
   "sendBody": true,
-  "body": {
-    "contentType": "json",
-    "content": {
-      "name": "John",
-      "email": "john@example.com"
-    }
-  }
+  "contentType": "json",
+  "specifyBody": "json",
+  "jsonBody": "={{ { name: 'John', email: 'john@example.com' } }}"
 }
-// ✅ Valid!
+// ✅ Valid, and the body is sent
 ```
 
 **Dependency chain**:
 ```
-method=POST
-  → sendBody visible
-    → sendBody=true
-      → body visible + required
-        → body.contentType=json
-          → body.content visible + required
+sendBody=true
+  → contentType visible
+    → contentType=json
+      → specifyBody visible
+        → specifyBody=json
+          → jsonBody visible (you must fill it)
 ```
+
+**Validation does not check this chain**: steps 1 to 3, or a `body: {...}` object instead of `jsonBody`, are also reported as valid and send an empty body. Compare your fields with `visibleProperties` in the `validate_node` result.
 
 ### Example 2: IF Node Operator Dependencies
 
-**Scenario**: String comparison with different operators
+**Scenario**: String comparison with different operators (IF 2.2; `conditions.options.version` is `3` on 2.3 and `4` on 2.4)
 
 **Binary operator** (equals):
 ```javascript
 {
   "conditions": {
-    "string": [
+    "options": {"caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2},
+    "combinator": "and",
+    "conditions": [
       {
-        "operation": "equals"
-        // → value1 required
-        // → value2 required
+        "leftValue": "={{ $json.status }}",  // required
+        "rightValue": "active",              // required
+        "operator": {"type": "string", "operation": "equals"}
         // → singleValue should NOT be set
       }
     ]
@@ -352,16 +353,17 @@ method=POST
 }
 ```
 
-**Unary operator** (isEmpty):
+**Unary operator** (empty):
 ```javascript
 {
   "conditions": {
-    "string": [
+    "options": {"caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2},
+    "combinator": "and",
+    "conditions": [
       {
-        "operation": "isEmpty"
-        // → value1 required
-        // → value2 should NOT be set
-        // → singleValue should be true (auto-added)
+        "leftValue": "={{ $json.email }}",   // required
+        "rightValue": "",                    // not used
+        "operator": {"type": "string", "operation": "empty", "singleValue": true}
       }
     ]
   }
@@ -370,13 +372,13 @@ method=POST
 
 **Dependency table**:
 
-| Operator | value1 | value2 | singleValue |
+| Operator | leftValue | rightValue | singleValue |
 |---|---|---|---|
-| equals | Required | Required | false |
-| notEquals | Required | Required | false |
-| contains | Required | Required | false |
-| isEmpty | Required | Hidden | true |
-| isNotEmpty | Required | Hidden | true |
+| equals | Required | Required | Not set |
+| notEquals | Required | Required | Not set |
+| contains | Required | Required | Not set |
+| empty | Required | Not used | true |
+| notEmpty | Required | Not used | true |
 
 ### Example 3: Slack Operation Matrix
 
@@ -387,42 +389,46 @@ method=POST
 {
   "resource": "message",
   "operation": "post"
-  // Shows: channel (required), text (required), attachments, blocks
+  // Shows: select (required), channelId (required), messageType, text (required)
 }
 
 // update message
 {
   "resource": "message",
   "operation": "update"
-  // Shows: messageId (required), text (required), channel (optional)
+  // Shows: channelId (required), ts (required), messageType, text (required)
 }
 
 // delete message
 {
   "resource": "message",
   "operation": "delete"
-  // Shows: messageId (required), channel (required)
-  // Hides: text, attachments, blocks
+  // Shows: select, channelId (required), timestamp (required)
+  // Hides: messageType, text, attachments, blocksUi
 }
 
-// get message
+// get the permalink of a message (there is no message/get operation)
 {
   "resource": "message",
-  "operation": "get"
-  // Shows: messageId (required), channel (required)
-  // Hides: text, attachments, blocks
+  "operation": "getPermalink"
+  // Shows: channelId (required), timestamp (required)
+  // Hides: messageType, text, attachments, blocksUi
 }
 ```
 
 **Field visibility matrix**:
 
-| Field | post | update | delete | get |
+| Field | post | update | delete | getPermalink |
 |---|---|---|---|---|
-| channel | Required | Optional | Required | Required |
+| select | Required | Hidden | Required | Hidden |
+| channelId | Required | Required | Required | Required |
 | text | Required | Required | Hidden | Hidden |
-| messageId | Hidden | Required | Required | Required |
-| attachments | Optional | Optional | Hidden | Hidden |
-| blocks | Optional | Optional | Hidden | Hidden |
+| ts | Hidden | Required | Hidden | Hidden |
+| timestamp | Hidden | Hidden | Required | Required |
+| attachments | With `messageType: "attachment"` | Hidden | Hidden | Hidden |
+| blocksUi | With `messageType: "block"` | With `messageType: "block"` | Hidden | Hidden |
+
+A missing `channelId` is not reported by `validate_node` for `post` and `getPermalink`. For `update` and `delete` it is reported under the old name `channel`: set `channelId`. For `delete` it also asks for `ts`, although the node's field is `timestamp`: trust `visibleProperties`.
 
 ---
 
@@ -430,27 +436,27 @@ method=POST
 
 ### What Are They?
 
-**Definition**: Dependencies within object properties
+**Definition**: Dependencies that build on each other: one field reveals the next, which decides the shape of a third
 
-**Example**: HTTP Request body.contentType controls body.content structure
+**Example**: HTTP Request contentType controls which body field is used
 
 ```javascript
 {
-  "body": {
-    "contentType": "json",
-    // → content expects JSON object
-    "content": {
-      "key": "value"
-    }
-  }
+  "sendBody": true,
+  "contentType": "json",
+  "specifyBody": "json",
+  // → jsonBody expects a JSON object
+  "jsonBody": "={{ { key: 'value' } }}"
 }
 
 {
-  "body": {
-    "contentType": "form-data",
-    // → content expects form fields array
-    "content": [
+  "sendBody": true,
+  "contentType": "multipart-form-data",
+  // → bodyParameters expects a list of form fields
+  "bodyParameters": {
+    "parameters": [
       {
+        "parameterType": "formData",
         "name": "field1",
         "value": "value1"
       }
@@ -466,19 +472,17 @@ method=POST
 ```javascript
 // Step 1: Parent
 {
-  "body": {
-    "contentType": "json"  // Set parent first
-  }
+  "sendBody": true,
+  "contentType": "json",  // Set parents first
+  "specifyBody": "json"
 }
 
 // Step 2: Children (structure determined by parent)
 {
-  "body": {
-    "contentType": "json",
-    "content": {           // JSON object format
-      "key": "value"
-    }
-  }
+  "sendBody": true,
+  "contentType": "json",
+  "specifyBody": "json",
+  "jsonBody": "={{ { key: 'value' } }}"  // JSON object format
 }
 ```
 
@@ -488,43 +492,48 @@ method=POST
 
 ### What Auto-Sanitization Fixes
 
-**Operator structure issues** (IF/Switch nodes):
+**Operator structure issues** (IF/Filter/Switch nodes), but only on nodes that an operation of `n8n_update_partial_workflow` touches (`addNode`, `updateNode`, `patchNodeField`):
 
 **Example**: singleValue property
 ```javascript
 // You configure (missing singleValue)
 {
-  "type": "boolean",
-  "operation": "isEmpty"
+  "type": "string",
+  "operation": "empty"
   // Missing singleValue
 }
 
-// Auto-sanitization adds it
+// Auto-sanitization adds it when an update operation touches this node
 {
-  "type": "boolean",
-  "operation": "isEmpty",
+  "type": "string",
+  "operation": "empty",
   "singleValue": true  // ✅ Added automatically
 }
 ```
+
+`n8n_create_workflow` stores the node as given, and updates to other nodes leave it as it is. So this is only a safety net: write `singleValue: true` for unary operators yourself.
 
 ### What It Doesn't Fix
 
 **Missing required fields**:
 ```javascript
-// You configure (missing channel)
+// You configure (missing select and channelId)
 {
   "resource": "message",
   "operation": "post",
+  "messageType": "text",
   "text": "Hello"
-  // Missing required field: channel
+  // Missing required fields: select, channelId
 }
 
 // Auto-sanitization does NOT add
-// You must add it yourself
+// You must add them yourself
 {
   "resource": "message",
   "operation": "post",
-  "channel": "#general",  // ← You must add
+  "select": "channel",    // ← You must add
+  "channelId": {"__rl": true, "mode": "name", "value": "#general"},  // ← You must add
+  "messageType": "text",
   "text": "Hello"
 }
 ```
@@ -539,28 +548,31 @@ method=POST
 ```json
 {
   "type": "missing_required",
-  "property": "body",
-  "message": "body is required"
+  "property": "select",
+  "message": "Required property 'Send Message To' cannot be empty"
 }
 ```
 
-**But you don't see body field in configuration!**
+**But you don't see a select field in your configuration!** (Here: a Slack message with the old `channel` field.)
 
 **Solution**:
 ```javascript
 // Check field dependencies using search_properties
 get_node({
-  nodeType: "nodes-base.httpRequest",
+  nodeType: "nodes-base.slack",
   mode: "search_properties",
-  propertyQuery: "body"
+  propertyQuery: "select"
 });
 
-// Find that body shows when sendBody=true
-// Add sendBody
+// Find that select shows for message/post and controls channelId
+// Add select and channelId
 {
-  "method": "POST",
-  "sendBody": true,  // ← Now body appears!
-  "body": {...}
+  "resource": "message",
+  "operation": "post",
+  "select": "channel",  // ← Now channelId appears!
+  "channelId": {"__rl": true, "mode": "name", "value": "#general"},
+  "messageType": "text",
+  "text": "Hello"
 }
 ```
 
@@ -572,7 +584,9 @@ get_node({
 {
   "resource": "message",
   "operation": "post",
-  "channel": "#general",
+  "select": "channel",
+  "channelId": {"__rl": true, "mode": "id", "value": "C0123456789"},
+  "messageType": "text",
   "text": "Hello"
 }
 
@@ -580,13 +594,14 @@ get_node({
 {
   "resource": "message",
   "operation": "update",  // Changed
-  "channel": "#general",  // Still here
+  "channelId": {"__rl": true, "mode": "id", "value": "C0123456789"},  // Still needed
+  "messageType": "text",
   "text": "Updated"       // Still here
-  // Missing: messageId (required for update!)
+  // Missing: ts (required for update!)
 }
 ```
 
-**Validation error**: "messageId is required"
+**Validation error**: "Message timestamp (ts) is required to update a message"
 
 **Why**: Different operation = different required fields
 
@@ -601,30 +616,28 @@ get_node({
 {
   "resource": "message",
   "operation": "update",
-  "messageId": "1234567890",  // Required for update
-  "text": "Updated",
-  "channel": "#general"       // Optional for update
+  "channelId": {"__rl": true, "mode": "id", "value": "C0123456789"},  // Required for update
+  "ts": "1700000000.000100",  // Required for update
+  "messageType": "text",
+  "text": "Updated"
 }
 ```
 
 ### Problem 3: "Validation passes but field doesn't save"
 
-**Scenario**: Field hidden by dependencies after validation
+**Scenario**: The field is not visible with the current settings, so the node does not use it
 
 **Example**:
 ```javascript
 // Configure
 {
-  "method": "GET",
-  "sendBody": true,  // ❌ GET doesn't support body
-  "body": {...}      // This will be stripped
+  "method": "POST",
+  "sendBody": true,
+  "body": {...}      // ❌ Not visible for a JSON body, not used
 }
 
-// After save
-{
-  "method": "GET"
-  // body removed because method=GET hides it
-}
+// validate_node: valid: true
+// At runtime: the request goes out with an EMPTY body
 ```
 
 **Solution**: Respect dependencies from the start
@@ -637,13 +650,15 @@ get_node({
   propertyQuery: "body"
 });
 
-// See that body only shows for POST/PUT/PATCH/DELETE
-// Use correct method
+// See that the JSON body lives in jsonBody and needs contentType and specifyBody
 {
   "method": "POST",
   "sendBody": true,
-  "body": {...}
+  "contentType": "json",
+  "specifyBody": "json",
+  "jsonBody": "={{ { name: $json.name } }}"
 }
+// Then check that jsonBody appears in visibleProperties of the validate_node result
 ```
 
 ---
@@ -652,17 +667,17 @@ get_node({
 
 ### Pattern 1: Conditional Required with Fallback
 
-**Example**: Channel can be string OR expression
+**Example**: Channel can be a fixed value OR an expression
 
 ```javascript
-// Option 1: String
+// Option 1: Fixed value
 {
-  "channel": "#general"
+  "channelId": {"__rl": true, "mode": "name", "value": "#general"}
 }
 
 // Option 2: Expression
 {
-  "channel": "={{$json.channelName}}"
+  "channelId": {"__rl": true, "mode": "name", "value": "={{ $json.channelName }}"}
 }
 
 // Validation accepts both
@@ -673,19 +688,17 @@ get_node({
 **Example**: Use either ID or name, not both
 
 ```javascript
-// Use messageId
+// Use the channel ID
 {
-  "messageId": "1234567890"
-  // name not needed
+  "channelId": {"__rl": true, "mode": "id", "value": "C0123456789"}
 }
 
-// OR use messageName
+// OR use the channel name
 {
-  "messageName": "thread-name"
-  // messageId not needed
+  "channelId": {"__rl": true, "mode": "name", "value": "#general"}
 }
 
-// Dependencies ensure only one is required
+// mode decides how value is read
 ```
 
 ### Pattern 3: Progressive Complexity
@@ -696,7 +709,7 @@ get_node({
 // Simple mode
 {
   "mode": "simple",
-  "text": "{{$json.message}}"
+  "text": "={{$json.message}}"
   // Advanced fields hidden
 }
 
@@ -735,15 +748,15 @@ get_node({
 
 4. **Read validation errors for dependency hints**
    ```
-   Error: "body required when sendBody=true"
-   → Hint: Set sendBody=true to enable body
+   Error: "Required property 'Send Message To' cannot be empty" (property: select)
+   → Hint: Set select="channel" to enable channelId
    ```
 
 ### ❌ Don't
 
 1. **Don't ignore dependency errors**
    ```javascript
-   // Error: "body not visible" → Check displayOptions
+   // Field missing in visibleProperties → Check displayOptions
    ```
 
 2. **Don't hardcode all possible fields**
@@ -768,15 +781,15 @@ get_node({
 - Multiple values = OR logic
 
 **Common Patterns**:
-1. Boolean toggle (sendBody → body)
+1. Boolean toggle (sendBody → contentType and body fields)
 2. Resource/operation cascade (different operations → different fields)
 3. Type-specific config (string vs boolean conditions)
-4. Method-specific fields (GET vs POST)
+4. Method-specific fields (query parameters vs body fields)
 
 **Troubleshooting**:
 - Field required but not visible → Check dependencies
 - Field disappears after change → Operation changed requirements
-- Field doesn't save → Hidden by dependencies
+- Field has no effect → Hidden by dependencies, compare with `visibleProperties`
 
 **Tools**:
 - `get_node({mode: "search_properties"})` - Find property dependencies
@@ -787,3 +800,161 @@ get_node({
 **Related Files**:
 - **[SKILL.md](SKILL.md)** - Main configuration guide
 - **[OPERATION_PATTERNS.md](OPERATION_PATTERNS.md)** - Common patterns by node type
+
+---
+
+## Quick Reference: displayOptions and Common Dependency Patterns
+
+A condensed introduction to the displayOptions mechanism and the three most common dependency patterns, plus how to find them.
+
+### displayOptions Mechanism
+
+**Fields have visibility rules**:
+
+```javascript
+{
+  "name": "jsonBody",
+  "displayOptions": {
+    "show": {
+      "sendBody": [true],
+      "contentType": ["json"],
+      "specifyBody": ["json"]
+    }
+  }
+}
+```
+
+**Translation**: "jsonBody" field shows when:
+- sendBody = true AND
+- contentType = json AND
+- specifyBody = json
+
+### Common Dependency Patterns
+
+#### Pattern 1: Boolean Toggle
+
+**Example**: HTTP Request sendBody
+```javascript
+// sendBody controls body visibility
+{
+  "sendBody": true   // → contentType and the body fields appear
+}
+```
+
+#### Pattern 2: Operation Switch
+
+**Example**: Slack resource/operation
+```javascript
+// Different operations → different fields
+{
+  "resource": "message",
+  "operation": "post"
+  // → Shows: select, channelId, messageType, text, etc.
+}
+
+{
+  "resource": "message",
+  "operation": "update"
+  // → Shows: channelId, ts, messageType, text (different fields!)
+}
+```
+
+#### Pattern 3: Type Selection
+
+**Example**: IF node conditions (the `operator` object of a condition)
+```javascript
+{
+  "type": "string",
+  "operation": "contains"
+  // → Uses: leftValue, rightValue
+}
+
+{
+  "type": "boolean",
+  "operation": "true",
+  "singleValue": true
+  // → Uses: leftValue only; each type has its own operators
+}
+```
+
+### Finding Property Dependencies
+
+**Use get_node with search_properties mode**:
+```javascript
+get_node({
+  nodeType: "nodes-base.httpRequest",
+  mode: "search_properties",
+  propertyQuery: "body"
+});
+
+// Returns property paths matching "body" with descriptions
+```
+
+**Or use full detail for complete schema**:
+```javascript
+get_node({
+  nodeType: "nodes-base.httpRequest",
+  detail: "full"
+});
+
+// Returns complete schema with displayOptions rules
+```
+
+**Use this when**: Validation fails and you don't understand why field is missing/required
+
+---
+
+## Handling Conditional Requirements
+
+How to discover and satisfy fields that are required only under certain conditions.
+
+### Example: HTTP Request Body
+
+**Scenario**: jsonBody field required, but only sometimes
+
+**Rule**:
+```
+jsonBody is needed when:
+  - sendBody = true AND
+  - contentType = json AND
+  - specifyBody = json
+```
+
+**How to discover**:
+```javascript
+// Option 1: Read the validation result
+validate_node({nodeType: "nodes-base.httpRequest", config: {...}, profile: "runtime"});
+// No error for a missing body: compare your fields with visibleProperties
+
+// Option 2: Search for the property
+get_node({
+  nodeType: "nodes-base.httpRequest",
+  mode: "search_properties",
+  propertyQuery: "body"
+});
+// Shows: body properties with their visibility rules
+
+// Option 3: Set the parents step by step
+// sendBody, then contentType, then specifyBody: visibleProperties lists the next field each time
+```
+
+### Example: IF Node singleValue
+
+**Scenario**: singleValue property appears for unary operators
+
+**Rule**:
+```
+singleValue must be true when:
+  - operation IN (empty, notEmpty, true, false, exists, notExists)
+```
+
+**Set it yourself.** Auto-sanitization adds it only when an operation of `n8n_update_partial_workflow` touches the node, not on `n8n_create_workflow`.
+
+**Manual check**:
+```javascript
+get_node({
+  nodeType: "nodes-base.if",
+  detail: "full"
+});
+// Shows complete schema with operator-specific rules
+```

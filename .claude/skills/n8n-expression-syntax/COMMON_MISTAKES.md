@@ -42,7 +42,7 @@ $json.email
 {{$json.body.message}}
 ```
 
-**Why it fails**: Webhook node wraps incoming data under `.body` property. The root `$json` contains headers, params, query, and body.
+**Why it fails**: Webhook node wraps incoming data under `.body` property. The root `$json` contains headers, params, query, body, webhookUrl and executionMode.
 
 **Webhook structure**:
 ```javascript
@@ -53,7 +53,9 @@ $json.email
   "body": {         // User data is HERE!
     "name": "John",
     "email": "john@example.com"
-  }
+  },
+  "webhookUrl": "...",
+  "executionMode": "production"
 }
 ```
 
@@ -180,12 +182,15 @@ const name = '={{$json.body.name}}';
 
 ✅ **Correct (in Code node)**:
 ```javascript
-const email = $json.email;
+// Mode "Run Once for Each Item": $json is the current item
+const email = $json.email;       // same as $input.item.json.email
 const name = $json.body.name;
+```
 
-// Or using Code node API
-const email = $input.item.json.email;
-const allItems = $input.all();
+```javascript
+// Mode "Run Once for All Items": $json and $input.item are the FIRST item only
+const allItems = $input.all();   // not available in Each Item mode
+const emails = allItems.map(item => item.json.email);
 ```
 
 **Why it fails**: Code nodes have **direct access** to data. The {{ }} syntax is for expression fields in other nodes, not for JavaScript code.
@@ -250,19 +255,19 @@ Email: ={{$json.email}}
 Email: {{$json.email}}
 ```
 
-**Note**: The `=` prefix is **only** needed in JSON mode or when you want to set entire field value to expression result:
+**Note**: The `=` prefix is **only** needed in the workflow JSON, once at the very start of a parameter value. Inside a JSON text (HTTP Request `jsonBody`, Edit Fields in JSON mode) write `{{ }}` without `=`, otherwise the value gets a literal `=` in front:
 
 ```javascript
-// JSON mode (set property to expression)
+// Workflow JSON (a node parameter set to an expression)
 {
   "email": "={{$json.body.email}}"
 }
 
-// Text mode (no = needed)
+// Typed into the field in the editor (no = needed; in the workflow JSON it is "=Hello {{$json.body.name}}!")
 Hello {{$json.body.name}}!
 ```
 
-**Why it fails**: The `=` is parsed as literal text in non-JSON contexts.
+**Why it fails**: Anywhere but at the very start of a parameter value the `=` is literal text.
 
 **How to identify**: Output shows "=john@example.com" instead of "john@example.com"
 
@@ -312,24 +317,32 @@ path: "user-webhook/:userId"    // Use dynamic URL parameters instead
 
 ---
 
-## 14. String Concatenation Confusion
+## 14. Template Literals & Concatenation Outside `{{ }}`
 
-**Problem**: Attempting JavaScript template literals
+**Problem**: A backtick template literal or `+` concatenation shows up as literal text
 
-❌ **Wrong**:
+❌ **Wrong** (written as the whole field value, with no `{{ }}`):
 ```
-`Hello ${$json.name}!`          // Template literal syntax
-"Hello " + $json.name + "!"     // String concatenation
-```
-
-✅ **Correct**:
-```
-Hello {{$json.name}}!           // n8n expressions auto-concatenate
+`Hello ${$json.name}!`          // bare backticks — printed verbatim
+"Hello " + $json.name + "!"     // bare concatenation — printed verbatim
 ```
 
-**Why it fails**: n8n expressions don't use JavaScript template literal syntax. Adjacent text and expressions are automatically concatenated.
+✅ **Correct** (any of these):
+```
+Hello {{$json.name}}!                   // adjacent text + {{ }} auto-concatenate
+{{ `Hello ${$json.name}!` }}            // a template literal INSIDE {{ }}
+{{ "Hello " + $json.name + "!" }}       // + concatenation INSIDE {{ }}
+```
 
-**How to identify**: Literal backticks or + symbols appear in output.
+**Why it fails**: n8n only evaluates what's inside `{{ }}`; everything else is literal text. The backticks and `+` aren't the problem — the **missing `{{ }}`** is. **Inside** an expression, backtick template literals with `${...}` interpolation are fully supported modern JavaScript, so this is valid and evaluates:
+
+```
+={{ $json.items.map(i => `${i.name} — ${i.qty}`).join(', ') }}
+```
+
+The same holds for optional chaining (`{{ $json.user?.email }}`) and string-keyed bracket access (`{{ $json['some-prop'] }}`) — both are valid n8n expressions. As of n8n-mcp ≥ 2.63.0 the validator no longer flags template literals, optional chaining, or bracket access inside expressions (earlier versions raised false-positive errors on them).
+
+**How to identify**: Literal backticks or `+` symbols appear in output → the code wasn't wrapped in `{{ }}`.
 
 ---
 
@@ -354,6 +367,47 @@ Hello {{$json.name}}!           // n8n expressions auto-concatenate
 
 ---
 
+## 16. JMESPath String in Double Quotes
+
+**Problem**: `$jmespath` filter returns `[]` even though matching data exists — no error
+
+❌ **Wrong**:
+```
+{{ $jmespath($json, 'customers[?country=="PL"].name') }}      // → []
+```
+
+✅ **Correct**:
+```
+{{ $jmespath($json, "customers[?country=='PL'].name") }}      // → ["Acme", "Bar"]
+{{ $jmespath($json, "customers[?revenue > `100000`].name") }} // numbers in backticks
+```
+
+**Why it fails**: in JMESPath, `"PL"` is a quoted **field name**, not a string. The filter compares `country` to a field called `PL`, which doesn't exist, so nothing matches. String literals use single quotes; numbers and booleans use backticks. A bare number (`revenue > 100000`) or `and`/`=` instead of `&&`/`==` is a parse error, and the whole expression becomes `null` (see #17).
+
+**Same trap over items**: `$jmespath($('Node').all(), "[?country=='PL']")` also returns `[]`. Items are `{json: …}` wrappers, so write `[?json.country=='PL'].json.name`, or map first: `$input.all().map(i => i.json)`.
+
+**How to identify**: `[]` or `null` from a query whose data you can see in the input panel.
+
+---
+
+## 17. Runtime Error Hidden as `null`
+
+**Problem**: A field comes out `null`/empty (or a Filter drops every item) while the node and execution show success
+
+❌ **Wrong assumption**: "It ran green, so the expression works."
+
+**Why it happens**: verified on n8n 2.38 with the default expression runtime (missing paths and `JSON.parse` again on 2.50.6): at runtime n8n swallows JavaScript errors inside `{{ }}` other than its own `ExpressionError`s. `$json.missing.field`, `JSON.parse` on bad input, a thrown `Error` and a JMESPath syntax error all resolved to `null` instead of failing the node, and with `onError: "continueErrorOutput"` nothing reaches the error output. The editor preview shows the error; the execution doesn't. Other versions or engines may fail the node instead. Either way, never trust a green run on its own.
+
+✅ **Fix / check**:
+```
+{{ (() => { try { return JSON.stringify($json.payload.items.map(i => i.id)) } catch (e) { return 'ERROR: ' + e.message } })() }}
+```
+Wrap temporarily to see the message, fix the path, then remove the wrapper. Always inspect output values after a test run, and guard optional paths with `?.` / `??`.
+
+**How to identify**: unexpected `null`s in output; Filter/IF sending everything to the false side.
+
+---
+
 ## Quick Reference Table
 
 | Error | Symptom | Fix |
@@ -371,8 +425,12 @@ Hello {{$json.name}}!           // n8n expressions auto-concatenate
 | = in text | Literal = | Remove = prefix |
 | Dynamic path | Doesn't work | Use static path |
 | Missing .json | Undefined | Add .json |
-| Template literals | Literal text | Use {{ }} |
+| Template literal / `+` outside {{ }} | Literal text | Wrap in {{ }} (both work inside) |
 | Empty {{ }} | Literal braces | Add expression |
+| JMESPath `"PL"` in a filter | `[]`, no error | `'PL'` for strings, `` `100` `` for numbers |
+| JMESPath over `.all()` without `json.` | `[]` | `[?json.field=='x'].json.name` |
+| `YYYY-MM-DD` in `$now.format()` / `.toFormat()` | Garbage such as `YYYY-12-Dec 27, 2026` | Luxon tokens: `yyyy-MM-dd` |
+| Any JS error inside {{ }} at runtime | `null`, node still succeeds | Check preview + output values; try/catch wrapper to see the message |
 
 ---
 
@@ -386,6 +444,7 @@ When expression doesn't work:
 4. **Check case**: Does node name match exactly?
 5. **Check path**: Is the property path correct?
 6. **Use expression editor**: Preview shows actual result
+   - At runtime errors become `null` silently. If output is `null`, the preview's error is the real cause.
 7. **Check context**: Is it a Code node? Remove {{ }}
 
 ---

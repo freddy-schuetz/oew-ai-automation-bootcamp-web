@@ -6,25 +6,28 @@ Complete guide to avoiding the most common Code node errors.
 
 ## Overview
 
-This guide covers the **top 5 error patterns** encountered in n8n Code nodes. Understanding and avoiding these errors will save you significant debugging time.
+This guide covers the **top 7 error patterns** encountered in n8n Code nodes. Understanding and avoiding these errors will save you significant debugging time.
 
-**Error Frequency**:
-1. Empty Code / Missing Return - **38% of failures**
-2. Expression Syntax Confusion - **8% of failures**
-3. Incorrect Return Wrapper - **5% of failures**
-4. Unmatched Expression Brackets - **6% of failures**
-5. Missing Null Checks - **Common runtime error**
+**Error frequency (roughly ordered)**:
+1. Empty Code / Missing Return - the dominant error n8n itself rejects
+2. Expression Syntax used as Code - `{{ }}` written where JavaScript belongs
+3. Return Shape - a primitive, or an array in Each Item mode (bare objects auto-wrap)
+4. Broken Strings / Escaping - unbalanced quotes/brackets throw a JS syntax error
+5. Missing Null Checks - common runtime error
+6. UnsupportedFunctionError - the auth helpers are blocked in the Code node
+7. `$env` blocked - the default since n8n 2.0
 
 ---
 
 ## Error #1: Empty Code or Missing Return Statement
 
-**Frequency**: Most common error (38% of all validation failures)
+**Frequency**: Most common error
 
 **What Happens**:
-- Workflow execution fails
+- All Items mode: the node fails with "Code doesn't return items properly"
+- Each Item mode: no error, the node outputs zero items
 - Next nodes receive no data
-- Error: "Code cannot be empty" or "Code must return data"
+- The validator reports "Code cannot be empty" or "Code must return data for the next node"
 
 ### The Problem
 
@@ -108,30 +111,27 @@ if (items.length === 0) {
 - [ ] Code field is not empty
 - [ ] Return statement exists
 - [ ] ALL code paths return data (if/else branches)
-- [ ] Return format is correct (`[{json: {...}}]`)
+- [ ] Return format is correct (`[{json: {...}}]`; in Each Item mode one `{json: {...}}`)
 - [ ] Return happens even on errors (use try-catch)
 
 ---
 
 ## Error #2: Expression Syntax Confusion
 
-**Frequency**: 8% of validation failures
-
-**What Happens**:
-- Syntax error in code execution
-- Error: "Unexpected token" or "Expression syntax is not valid in Code nodes"
-- Template variables not evaluated
+**What Happens** — there are two distinct cases, and only one is a syntax error:
+- **`{{ }}` inside a string literal**: valid JavaScript that runs fine, but you get the *literal text* `{{ ... }}` instead of a value — n8n does not evaluate expressions inside Code-node code. A logic bug, not a validation error. (n8n-mcp ≥ 2.63.0 no longer flags `{{ }}` inside string literals — prompt templates, payload placeholders, and `.replace()` tokens are legitimate.)
+- **`{{ }}` written as bare code** (e.g. `return {{ $json.x }}`): a genuine JavaScript syntax error. The validator reports "Expression syntax {{...}} is not valid in Code nodes" and n8n throws "Unexpected token".
 
 ### The Problem
 
 n8n has TWO distinct syntaxes:
 1. **Expression syntax** `{{ }}` - Used in OTHER nodes (Set, IF, HTTP Request)
-2. **JavaScript** - Used in CODE nodes (no `{{ }}`)
+2. **JavaScript** - Used in CODE nodes
 
-Many developers mistakenly use expression syntax inside Code nodes.
+Many developers mistakenly reach for expression syntax inside a Code node when they want a *value*. Putting `{{ }}` in a string does not interpolate it:
 
 ```javascript
-// ❌ WRONG: Using n8n expression syntax in Code node
+// ❌ LOGIC BUG: n8n never evaluates {{ }} in Code-node strings
 const userName = "{{ $json.name }}";
 const userEmail = "{{ $json.body.email }}";
 
@@ -143,11 +143,12 @@ return [{
 }];
 
 // Result: Literal string "{{ $json.name }}", NOT the value!
+// (This runs — it just doesn't do what you meant. Use $json.name directly.)
 ```
 
 ```javascript
-// ❌ WRONG: Trying to evaluate expressions
-const value = "{{ $now.toFormat('yyyy-MM-dd') }}";
+// ❌ SYNTAX ERROR: {{ }} used as code, not inside a string
+const value = {{ $now.toFormat('yyyy-MM-dd') }};  // "Unexpected token"
 ```
 
 ### The Solution
@@ -219,55 +220,60 @@ return [{
 
 ---
 
-## Error #3: Incorrect Return Wrapper Format
+## Error #3: Return Shape
 
-**Frequency**: 5% of validation failures
+**What actually happens** — n8n is more forgiving than the old advice implied:
+- In *Run Once for All Items* mode, n8n **auto-normalizes** a single bare object, or an array of bare objects, by wrapping each under a `json` property. So these run. A **primitive** (string/number/boolean) or a missing return fails with "Code doesn't return items properly".
+- In *Run Once for Each Item* mode, one object works (`{json: {...}}`, or a bare object that gets wrapped). An **array fails**, both `[{json: {...}}]` and `[]`, and so does a string, with the misleading message "A 'json' property isn't an object [item 0]". A missing return does not fail here: the node outputs zero items.
+- **`return null` does not fail** in either mode. All Items: the node outputs zero items and the following nodes do not run. Each Item: the item is dropped.
+- With `onError: continueRegularOutput` or `continueErrorOutput`, a wrong return shape does **not stop the workflow and does not reach the error output**: in both modes the node passes its input items on unchanged through the normal success output. The node is marked as failed, but the next nodes work with unprocessed data. Check the output against the input before you rely on either setting.
+- A `throw` behaves as expected: with `continueErrorOutput` the item goes to the error output with an added `error` field.
 
-**What Happens**:
-- Error: "Return value must be an array of objects"
-- Error: "Each item must have a json property"
-- Next nodes receive malformed data
+(n8n-mcp ≥ 2.63.0 no longer errors "Return value must be an array of objects" on a bare-object return; the earlier claim contradicted n8n's auto-wrap behavior.)
 
-### The Problem
+### Prefer the Canonical Form
 
-Code nodes MUST return:
-- **Array** of objects
-- Each object MUST have a **`json` property**
+In All Items mode the canonical form is `[{json: {...}}]`; make it your default there even though looser shapes are auto-wrapped. In Each Item mode the canonical form is one object, `{json: {...}}`. The examples below are for All Items mode unless they say otherwise:
 
 ```javascript
-// ❌ WRONG: Returning object instead of array
+// ⚠️ Auto-wrapped → [{json: {result: 'success'}}]. Runs, but prefer the array + json form.
 return {
   json: {
     result: 'success'
   }
 };
-// Missing array wrapper []
 ```
 
 ```javascript
-// ❌ WRONG: Returning array without json wrapper
+// ⚠️ Auto-wrapped → each object gets a json wrapper. Runs, but be explicit.
 return [
   {id: 1, name: 'Alice'},
   {id: 2, name: 'Bob'}
 ];
-// Missing json property
 ```
 
 ```javascript
-// ❌ WRONG: Returning plain value
+// ✅ Fine — input items already carry a json property; returning them unchanged is a valid passthrough
+return $input.all();
+```
+
+```javascript
+// ❌ FAILS in both modes: primitive value — nothing to wrap into an item
 return "processed";
 ```
 
 ```javascript
-// ❌ WRONG: Returning items without mapping
-return $input.all();
-// Works if items already have json property, but not guaranteed
+// ⚠️ SILENT: null does not fail, it outputs no item and the following nodes do not run.
+// Prefer `return []` in All Items mode. In Each Item mode `return null` is the way to drop an item.
+return null;
 ```
 
 ```javascript
-// ❌ WRONG: Incomplete structure
-return [{data: {result: 'success'}}];
-// Should be {json: {...}}, not {data: {...}}
+// ❌ FAILS in Each Item mode: an array, even an empty one
+return [{json: {result: 'success'}}];
+
+// ✅ CORRECT in Each Item mode: one object
+return {json: {result: 'success'}};
 ```
 
 ### The Solution
@@ -321,42 +327,44 @@ if (shouldProcess) {
 
 ### Return Format Checklist
 
-- [ ] Return value is an **array** `[...]`
-- [ ] Each array element has **`json` property**
-- [ ] Structure is `[{json: {...}}]` or `[{json: {...}}, {json: {...}}]`
-- [ ] NOT `{json: {...}}` (missing array wrapper)
-- [ ] NOT `[{...}]` (missing json property)
+- [ ] All Items mode: return value is an **array** `[...]` (canonical — preferred)
+- [ ] All Items mode: each array element has a **`json` property**
+- [ ] All Items mode: structure is `[{json: {...}}]` or `[{json: {...}}, {json: {...}}]`
+- [ ] Each Item mode: return value is **one object** `{json: {...}}`, never an array
+- [ ] Not a primitive (string/number/boolean) and not a missing return; `null` only when you want no output
 
 ### Common Scenarios
+
+All in All Items mode:
 
 ```javascript
 // Scenario 1: Single object from API
 const response = $input.first().json;
 
-// ✅ CORRECT
+// ✅ CANONICAL
 return [{json: response}];
 
-// ❌ WRONG
+// ⚠️ Auto-wrapped to the same thing — runs, but prefer the array form
 return {json: response};
 
 
 // Scenario 2: Array of objects
 const users = $input.all();
 
-// ✅ CORRECT
+// ✅ CANONICAL
 return users.map(user => ({json: user.json}));
 
-// ❌ WRONG
-return users;  // Risky - depends on existing structure
+// ✅ Also fine — a passthrough of items that already carry json
+return users;
 
 
 // Scenario 3: Computed result
 const total = $input.all().reduce((sum, item) => sum + item.json.amount, 0);
 
-// ✅ CORRECT
+// ✅ CANONICAL
 return [{json: {total}}];
 
-// ❌ WRONG
+// ⚠️ Auto-wrapped → [{json: {total}}] in All Items mode — runs, but be explicit
 return {total};
 
 
@@ -364,61 +372,55 @@ return {total};
 // ✅ CORRECT
 return [];
 
-// ❌ WRONG
+// ⚠️ Same effect without an error, but less clear
 return null;
 ```
 
 ---
 
-## Error #4: Unmatched Expression Brackets
-
-**Frequency**: 6% of validation failures
+## Error #4: Broken Strings & Escaping (JavaScript syntax errors)
 
 **What Happens**:
-- Parsing error during save
-- Error: "Unmatched expression brackets"
-- Code appears correct but fails validation
+- The Code node throws a JavaScript syntax error at execution: "Unexpected token" or "Unexpected end of input"
+- Cause is your own JS — unbalanced quotes or a raw newline inside a plain quoted string
+
+This is a plain JavaScript concern, **not** a validator check. The validator (n8n-mcp ≥ 2.63.0) does not flag balanced apostrophes, `{ }` in regex, or `{{ }}` sitting inside a string literal — those are all valid JavaScript. Only genuinely malformed JS throws, and it throws at runtime.
 
 ### The Problem
 
-This error typically occurs when:
-1. Strings contain unbalanced quotes
-2. Multi-line strings with special characters
-3. Template literals with nested brackets
+This happens when:
+1. A quote inside a same-quoted string is left unescaped
+2. A plain (non-template) string spans multiple lines
+3. Backslashes in paths/regex are not escaped
 
 ```javascript
-// ❌ WRONG: Unescaped quote in string
+// ✅ FINE: an apostrophe inside a double-quoted string is valid JavaScript
 const message = "It's a nice day";
-// Single quote breaks string
+
+// ✅ FINE: braces in a regex literal are valid
+const pattern = /\{(\w+)\}/;
 ```
 
 ```javascript
-// ❌ WRONG: Unbalanced brackets in regex
-const pattern = /\{(\w+)\}/;  // JSON storage issue
-```
-
-```javascript
-// ❌ WRONG: Multi-line string with quotes
+// ❌ SYNTAX ERROR: raw newline + unescaped inner double-quotes in a plain string
 const html = "
   <div class="container">
     <p>Hello</p>
   </div>
 ";
-// Quote balance issues
 ```
 
 ### The Solution
 
 ```javascript
-// ✅ CORRECT: Escape quotes
-const message = "It\\'s a nice day";
-// Or use different quotes
-const message = "It's a nice day";  // Double quotes work
+// ✅ Mix quote styles or escape, whichever reads cleaner
+const message = "It's a nice day";     // double quotes around an apostrophe — fine
+const other   = 'She said "hello"';    // single quotes around double quotes — fine
 ```
 
 ```javascript
-// ✅ CORRECT: Escape regex properly
-const pattern = /\\{(\\w+)\\}/;
+// ✅ Regex literals need no extra escaping of their own braces
+const pattern = /\{(\w+)\}/;
 ```
 
 ```javascript
@@ -433,18 +435,18 @@ const html = `
 
 ```javascript
 // ✅ CORRECT: Escape backslashes
-const path = "C:\\\\Users\\\\Documents\\\\file.txt";
+const path = "C:\\Users\\Documents\\file.txt";
 ```
 
 ### Escaping Guide
 
 | Character | Escape As | Example |
 |-----------|-----------|---------|
-| Single quote in single-quoted string | `\\'` | `'It\\'s working'` |
-| Double quote in double-quoted string | `\\"` | `"She said \\"hello\\""` |
-| Backslash | `\\\\` | `"C:\\\\path"` |
-| Newline | `\\n` | `"Line 1\\nLine 2"` |
-| Tab | `\\t` | `"Column1\\tColumn2"` |
+| Single quote in single-quoted string | `\'` | `'It\'s working'` |
+| Double quote in double-quoted string | `\"` | `"She said \"hello\""` |
+| Backslash | `\\` | `"C:\\path"` |
+| Newline | `\n` | `"Line 1\nLine 2"` |
+| Tab | `\t` | `"Column1\tColumn2"` |
 
 ### Best Practices
 
@@ -614,9 +616,9 @@ if (items.length > 0) {
   return [];
 }
 
-// ✅ BETTER: Use $input.first()
-const firstItem = $input.first();
-const firstId = firstItem.json.id;  // Built-in safety
+// ✅ BETTER (All Items mode): $input.first() with optional chaining
+// Without ?. it still throws on an empty input: .first() has no built-in safety
+const firstId = $input.first()?.json?.id;
 ```
 
 ### Object Property Safety
@@ -637,6 +639,113 @@ const timeout = $json.settings?.advanced?.timeout ?? 30000;
 
 ---
 
+## Error #6: UnsupportedFunctionError (Auth Helpers Blocked)
+
+**Frequency**: The most common "this worked yesterday in old n8n" error after upgrading to v2.0+
+
+**What Happens**:
+- Error: `UnsupportedFunctionError: The function "helpers.httpRequestWithAuthentication" is not supported in the Code Node`
+- Same for `helpers.requestWithAuthenticationPaginated`
+- Throws on execution, not on save
+- `typeof` still says `function`, so a check for the helper does not reveal the block
+
+### The Problem
+
+Since n8n v2.0, Code nodes execute in the **task runner sandbox** which deliberately blocks the auth helpers. The legacy vm2 sandbox used to bind them, which is why old forum posts and tutorials show them working. n8n's source comment explains why: the Code node has no credential of its own, so the helper had nothing to authenticate against — it was always semantically broken, just not always loud about it.
+
+```javascript
+// ❌ BLOCKED in task runner sandbox (default since v2.0)
+const data = await this.helpers.httpRequestWithAuthentication.call(
+  this,
+  'baseLinkerApi',
+  { url: '...', method: 'POST' }
+);
+```
+
+### The Solution
+
+There is **no env flag** to re-enable these in the runner — the deny-list is compiled-in. Pick one of:
+
+**Option A — Replace the Code node with an HTTP Request node** (best):
+
+The HTTP Request node natively supports credential attachment with full expression support for URL/body/headers. Most "Code-node-makes-an-API-call" patterns are leftovers from before HTTP Request had pagination and expression support.
+
+**Option B — Sub-workflow with HTTP Request node** (when you need code-level logic before/after):
+
+```javascript
+// Parent Code node — prepare payloads, then delegate
+return $input.all().map(i => ({ json: {
+  url: 'https://api.example.com/things',
+  method: 'POST',
+  body: { sku: i.json.sku }
+}}));
+```
+
+Then wire to **Execute Workflow** → child workflow with **Execute Workflow Trigger** → **HTTP Request** node with `method: "POST"` (the default is GET), `url: "={{ $json.url }}"`, `sendBody: true`, `contentType: "json"`, `specifyBody: "json"` and `jsonBody: "={{ $json.body }}"` (a `body` field would go out empty), with the credential attached natively. Publish the child workflow first, otherwise the parent cannot be activated.
+
+**Option C — Token as runtime data** (only when the token genuinely flows through the workflow):
+
+```javascript
+// ✅ Works — manual auth header, token came from upstream
+const token = $('Get Token').first().json.access_token;
+
+const data = await this.helpers.httpRequest({
+  url: 'https://api.example.com/data',
+  headers: { 'Authorization': `Bearer ${token}` }
+});
+```
+
+### Decision Guide
+
+| Need | Use |
+|------|-----|
+| Single authenticated API call | HTTP Request node directly |
+| Many API calls + pre/post processing | Sub-workflow pattern (Option B) |
+| Token already in the data flow | Manual `this.helpers.httpRequest()` with header |
+| `httpRequestWithAuthentication` | **Doesn't work — pick A, B, or C above** |
+
+---
+
+## Error #7: $env is blocked ("access to env vars denied")
+
+**Frequency**: Every n8n 2.x instance where the admin hasn't allowed `$env`
+
+**What Happens**:
+- Error: `access to env vars denied`
+- Code looks correct, runs on an older or differently configured instance, throws here
+
+### The Problem
+
+`$env` access is gated by the **`N8N_BLOCK_ENV_ACCESS_IN_NODE`** environment variable. Since n8n 2.0 it defaults to `true`: every read of `$env.X` throws unless the admin set it to `false`.
+
+```javascript
+// ❌ Throws unless N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+const apiKey = $env.API_KEY;
+```
+
+### The Solution
+
+Treat secrets as a **credential concern**, not a Code-node concern:
+
+```javascript
+// ✅ Token arrives as data from an upstream node that used a credential
+const accessToken = $('Get Token').first().json.access_token;
+
+// Or: secret was attached server-side by an HTTP Request node with the credential
+// — your Code node never sees the raw secret, which is the whole point
+```
+
+For values you genuinely need to inject from outside the workflow (config, not secrets), use:
+- A **Set** node at the top of the workflow with hardcoded constants, or
+- An **n8n credential** referenced by an HTTP Request node, or
+- The **External Secrets** integration (`$secrets`) if your edition supports it.
+
+### Why This Matters
+
+Skills and tutorials written before 2024 routinely use `$env.API_KEY` because it was the path of least resistance. Modern n8n setups block it because letting Code nodes read arbitrary env vars is a privilege escalation surface — any user with workflow-edit access could exfiltrate `DB_PASSWORD`, `N8N_ENCRYPTION_KEY`, etc. Don't fight the restriction; route secrets through credentials.
+
+---
+
 ## Error Prevention Checklist
 
 Use this checklist before deploying Code nodes:
@@ -644,15 +753,14 @@ Use this checklist before deploying Code nodes:
 ### Code Structure
 - [ ] Code field is not empty
 - [ ] Return statement exists
-- [ ] All code paths return data
+- [ ] All code paths return data (in Each Item mode a missing return is silent)
 
 ### Return Format
-- [ ] Returns array: `[...]`
-- [ ] Each item has `json` property: `{json: {...}}`
-- [ ] Format is `[{json: {...}}]`
+- [ ] Returns items, not a primitive (`null` silently outputs nothing)
+- [ ] Canonical shape: `[{json: {...}}]` in All Items, one `{json: {...}}` in Each Item (bare objects auto-wrap, but be explicit)
 
 ### Syntax
-- [ ] No `{{ }}` expression syntax (use JavaScript)
+- [ ] No `{{ }}` written as code (it's for other nodes' fields; in a string it's just literal text)
 - [ ] Template literals use backticks: `` `${variable}` ``
 - [ ] All quotes and brackets balanced
 - [ ] Strings properly escaped
@@ -677,13 +785,24 @@ Use this checklist before deploying Code nodes:
 | Error Message | Likely Cause | Fix |
 |---------------|--------------|-----|
 | "Code cannot be empty" | Empty code field | Add meaningful code |
-| "Code must return data" | Missing return statement | Add `return [...]` |
-| "Return value must be an array" | Returning object instead of array | Wrap in `[...]` |
-| "Each item must have json property" | Missing `json` wrapper | Use `{json: {...}}` |
-| "Unexpected token" | Expression syntax `{{ }}` in code | Remove `{{ }}`, use JavaScript |
+| "Code must return data for the next node" (validator) | Missing return statement | Add `return [...]` (All Items) or `return {json: {...}}` (Each Item) |
+| "Code doesn't return items properly" | Returned a primitive (string/number) or nothing, All Items mode | Return `[{json:{...}}]` (objects/arrays auto-wrap; primitives don't) |
+| "A 'json' property isn't an object [item 0]" | Returned an array (even `[]`) or a string in Each Item mode | Return one object `{json: {...}}`, or `null` to drop the item |
+| The workflow goes on, but the output equals the input and the error output is empty | Wrong return shape plus `onError: continueRegularOutput` or `continueErrorOutput` | Fix the return shape; test without `onError` |
+| No error, but the following nodes do not run | `return null`, `return []` (All Items), or a missing `return` in Each Item mode | Return items if there should be output |
+| "Can't use .first() here" / "This is only available in 'Run Once for All Items' mode" | `$input.first()`, `.all()`, `.last()` or `.itemMatching()` in Each Item code; rejected before the code runs, even inside try/catch | Use `$input.item`, or switch to All Items; `$('Node').first()` works in both modes |
+| "Request failed with status code 404" (any 4xx/5xx) | `this.helpers.httpRequest()` throws on HTTP errors | Read `error.response.status` (`error.httpCode` and `error.statusCode` are undefined), or set `ignoreHttpStatusErrors: true` with `returnFullResponse: true` |
+| "Unknown context type. Only `global` and `node` are supported." | `$getWorkflowStaticData()` without an argument | `$getWorkflowStaticData('global')` or `('node')` |
+| "Unknown top-level item key: …" | Mixed return — some items wrapped, some bare | Wrap every item: `{json: {...}}` |
+| "Invalid output format [item 0]" | A field next to `json` on the item, e.g. `{ ...item, score: 5 }` | Put it into `json`: `{ ...item, json: { ...item.json, score: 5 } }` |
+| "Expression syntax {{...}} is not valid in Code nodes" / "Unexpected token" | `{{ }}` written as code (not inside a string) | Use JavaScript: `$json.x` or `` `${$json.x}` `` |
 | "Cannot read property X of undefined" | Missing null check | Use optional chaining `?.` |
 | "Cannot read property X of null" | Null value access | Add guard clause or default |
-| "Unmatched expression brackets" | Quote/bracket imbalance | Check string escaping |
+| "Unexpected end of input" | Unbalanced quotes/brackets in your JS | Escape strings or use backtick template literals |
+| "UnsupportedFunctionError ... httpRequestWithAuthentication" | Auth helper blocked in task runner | Use HTTP Request node + credential, or sub-workflow pattern (Error #6) |
+| "fetch is not defined" / "URL is not defined" | Not in the task-runner sandbox (same for `URLSearchParams`, `structuredClone`, a global `crypto`) | HTTP: HTTP Request node or `this.helpers.httpRequest()`; URLs: `encodeURIComponent()` (see [BUILTIN_FUNCTIONS.md](BUILTIN_FUNCTIONS.md)) |
+| "access to env vars denied" | `$env` is blocked, the default since n8n 2.0 (`N8N_BLOCK_ENV_ACCESS_IN_NODE`) | Route secrets through credentials, not `$env` (Error #7) |
+| "Module 'crypto' is disallowed" | `require()` allowlist not set | Move logic out of Code node (Crypto node for hashing), or allowlist it in `NODE_FUNCTION_ALLOW_BUILTIN` (external runners: in the sidecar's `/etc/n8n-task-runners.json`) |
 
 ---
 
@@ -743,16 +862,18 @@ console.log('Input structure:', JSON.stringify(items[0], null, 2));
 
 ## Summary
 
-**Top 5 Errors to Avoid**:
-1. **Empty code / missing return** (38%) - Always return data
-2. **Expression syntax `{{ }}`** (8%) - Use JavaScript, not expressions
-3. **Wrong return format** (5%) - Always `[{json: {...}}]`
-4. **Unmatched brackets** (6%) - Escape strings properly
+**Top 7 Errors to Avoid**:
+1. **Empty code / missing return** - Always return data
+2. **Expression syntax as code** - Use JavaScript, not `{{ }}` (in-string `{{ }}` is just literal text)
+3. **Return shape** - `[{json: {...}}]` in All Items, one `{json: {...}}` in Each Item; primitives fail, `null` outputs nothing (bare objects auto-wrap); no `onError` setting catches a wrong shape
+4. **Broken strings** - unbalanced quotes/brackets throw a JS syntax error; escape or use template literals
 5. **Missing null checks** - Use optional chaining `?.`
+6. **`httpRequestWithAuthentication` blocked** - Use HTTP Request node + credential
+7. **`$env` blocked** - Route secrets through credentials, not env access
 
 **Quick Prevention**:
-- Return `[{json: {...}}]` format
-- Use JavaScript, NOT `{{ }}` expressions
+- Return the canonical shape of the mode (`[{json: {...}}]` or, in Each Item, `{json: {...}}`); never return a primitive
+- Write JavaScript — don't put `{{ }}` where code belongs
 - Check for null/undefined before accessing
 - Test with empty and invalid data
 - Use browser console for debugging

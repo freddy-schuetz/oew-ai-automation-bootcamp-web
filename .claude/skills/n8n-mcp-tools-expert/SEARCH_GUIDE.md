@@ -40,6 +40,11 @@ search_nodes({
 
 **Tips**:
 - Common searches: webhook, http, database, email, slack, google, ai
+- **Data-shaping phrases find the core node** (n8n-mcp 2.97.0+): a query that is only a phrase like "group by",
+  "deduplicate", "flatten array", "rename fields", "compare lists", "join two lists", "sort items" or "format date"
+  lists Summarize, Remove Duplicates, Split Out, Edit Fields, Compare Datasets, Merge, Sort or Date & Time first.
+  Question words ("how to …") are ignored. Add a service name ("hubspot deduplicate contacts") and results rank as usual.
+  Search for the job before deciding a Code node is needed.
 - `OR` mode (default): matches any word
 - `AND` mode: requires all words
 - `FUZZY` mode: typo-tolerant (finds "slak" → Slack)
@@ -76,9 +81,15 @@ get_node({
 
 **Returns**:
 - Available operations and resources
-- Essential properties (10-20 most common)
+- Essential properties (10-20 most common), resolved for the node's current typeVersion
+- The settings inside `options` collections and fixedCollections (n8n-mcp 2.97.0+): name + one line, with the
+  nested field names, the allowed values, and when the setting applies (`Only when operation=formatDate.`). This is
+  where pagination, batching, raw body, Merge combine settings and similar Code-replacing options show up. A list cut
+  at 25 settings says so; use `search_properties` or `detail: "full"` for the rest.
 - Metadata (isAITool, isTrigger, hasCredentials)
 - Real examples from templates (if includeExamples: true)
+
+Option-heavy nodes are larger since 2.97.0 (HTTP Request ~5.5 KB, Merge ~5 KB, Webhook ~4.6 KB); most nodes are unchanged.
 
 ### Minimal Detail
 
@@ -245,7 +256,7 @@ Step 1: Search
 search_nodes({query: "slack"})
 → Returns: nodes-base.slack
 
-Step 2: Get Operations (18s avg thinking time)
+Step 2: Get Operations
 get_node({
   nodeType: "nodes-base.slack",
   includeExamples: true
@@ -255,7 +266,14 @@ get_node({
 Step 3: Validate Config
 validate_node({
   nodeType: "nodes-base.slack",
-  config: {resource: "channel", operation: "create"},
+  config: {
+    resource: "message",
+    operation: "post",
+    select: "channel",
+    channelId: {__rl: true, mode: "name", value: "#general"},
+    messageType: "text",
+    text: "Hello!"
+  },
   profile: "runtime"
 })
 → Returns: validation result
@@ -264,7 +282,7 @@ Step 4: Use in Workflow
 (Configuration ready!)
 ```
 
-**Most common pattern**: search → get_node (18s average)
+**Common pattern**: search → get_node
 
 ---
 
@@ -284,7 +302,7 @@ Step 4: Use in Workflow
 
 ---
 
-## nodeType Format (CRITICAL!)
+## nodeType Format
 
 **Search/Validate Tools** (SHORT prefix):
 ```javascript
@@ -331,9 +349,18 @@ get_node({
 // Step 4: Validate config
 validate_node({
   nodeType: "nodes-base.httpRequest",
-  config: {method: "POST", url: "https://api.example.com"},
+  config: {
+    method: "POST",
+    url: "https://api.example.com",
+    sendBody: true,
+    contentType: "json",
+    specifyBody: "json",
+    jsonBody: "={{ { name: $json.name } }}"
+  },
   profile: "runtime"
 })
+// A POST without a body, or with a "body" field, is also reported as valid but goes out empty:
+// compare your fields with the visibleProperties in the response
 ```
 
 ### Explore AI Nodes

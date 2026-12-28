@@ -24,8 +24,8 @@ Webhook → [Validate] → [Transform] → [Action] → [Response/Notify]
 {
   path: "form-submit",        // URL path: https://n8n.example.com/webhook/form-submit
   httpMethod: "POST",         // GET, POST, PUT, DELETE
-  responseMode: "onReceived", // or "lastNode" for custom response
-  responseData: "allEntries"  // or "firstEntryJson"
+  responseMode: "onReceived"  // or "lastNode" (returns the last node's output), "responseNode" (Respond to Webhook node)
+  // only with "lastNode": responseData: "firstEntryJson" or "allEntries"
 }
 ```
 
@@ -39,9 +39,9 @@ Webhook → [Validate] → [Transform] → [Action] → [Response/Notify]
 **Purpose**: Verify incoming data before processing
 
 **Options**:
-- **IF node** - Check required fields exist
-- **Code node** - Custom validation logic
+- **IF node** - Check required fields exist (one condition per rule)
 - **Stop and Error** - Fail gracefully with message
+- **Code node** - Only when the caller needs per-field error messages (a loop over a schema; see `n8n-error-handling`)
 
 **Example**:
 ```javascript
@@ -54,10 +54,11 @@ Webhook → [Validate] → [Transform] → [Action] → [Response/Notify]
 **Purpose**: Map webhook data to desired format
 
 **Typical nodes**:
-- **Set** - Field mapping
-- **Code** - Complex transformations
+- **None** - Map fields in the action node's own slots (`{{ $json.body.email }}` straight in the CRM or database node)
+- **Edit Fields (Set)** - A named step: a payload several nodes read, constants, an error or return item
+- **Native transforms** - Split Out, Filter, Summarize, Date & Time (configs: `n8n-node-configuration` → NATIVE_NODES.md)
 
-**Example** (Set node):
+**Example** (Edit Fields, when several nodes read these values):
 ```javascript
 {
   "user_email": "={{$json.body.email}}",
@@ -75,20 +76,15 @@ Webhook → [Validate] → [Transform] → [Action] → [Response/Notify]
 - Call another API (HTTP Request)
 - Update external system (CRM, support ticket)
 
-### 5. Response (If responseMode: "lastNode")
+### 5. Response (If responseMode: "responseNode")
 **Purpose**: Send custom HTTP response
 
-**Webhook Response Node**:
+**Respond to Webhook Node**:
 ```javascript
 {
-  statusCode: 200,
-  headers: {
-    "Content-Type": "application/json"
-  },
-  body: {
-    "status": "success",
-    "message": "Form received"
-  }
+  respondWith: "json",
+  responseBody: "={{ { status: 'success', message: 'Form received' } }}",
+  options: { responseCode: 200 }
 }
 ```
 
@@ -106,7 +102,7 @@ Webhook → [Validate] → [Transform] → [Action] → [Response/Notify]
 3. Postgres (insert into contacts table)
 4. Email (send confirmation to user)
 5. Slack (notify team in #leads)
-6. Webhook Response ({"status": "success"})
+6. Respond to Webhook ({"status": "success"})
 ```
 
 **Real Data Access**:
@@ -119,25 +115,18 @@ Message: {{$json.body.message}}
 ### 2. Payment Webhooks (Stripe, PayPal)
 **Flow**: Payment Provider → Webhook → Verify → Update Database → Send Receipt
 
-**Security**: Verify webhook signatures
-```javascript
-// Code node - verify Stripe signature
-const crypto = require('crypto');
-const signature = $input.item.headers['stripe-signature'];
-const secret = $credentials.stripeWebhookSecret;
+**Security**: Verify webhook signatures — with the provider's trigger node when one exists (Stripe Trigger, GitHub
+Trigger), otherwise natively:
 
-// Verify signature matches
-const expectedSig = crypto
-  .createHmac('sha256', secret)
-  .update($input.item.body)
-  .digest('hex');
-
-if (signature !== expectedSig) {
-  throw new Error('Invalid webhook signature');
-}
-
-return $input.item.body; // Return validated body
 ```
+Webhook (options.rawBody: true)
+  → Crypto (hmac SHA256 over the binary "data"; secret from a crypto credential)
+  → IF (signature header equals the computed value) → process / Respond 401
+```
+
+The signature is computed over the **raw** body; re-serialising `$json.body` breaks it. Stripe signs
+`<timestamp>.<raw body>` rather than the body alone, so its check needs that string built first. Full node JSON:
+`n8n-node-configuration` → NATIVE_NODES.md → "Webhook signature".
 
 ### 3. Chat Platform Integrations (Slack, Discord, Teams)
 **Flow**: Chat Command → Webhook → Process → Respond
@@ -145,11 +134,11 @@ return $input.item.body; // Return validated body
 **Example** (Slack slash command):
 ```
 1. Webhook (path: "slack-command", POST)
-2. Code (parse Slack payload: $json.body.text, $json.body.user_id)
-3. HTTP Request (fetch data from API)
-4. Set (format Slack message)
-5. Webhook Response (immediate Slack response)
+2. HTTP Request (fetch data from API; query = {{ $json.body.text }})
+3. Respond to Webhook (immediate Slack response; the message is built with expressions from $json and $('Webhook').item.json.body)
 ```
+
+The Slack payload fields are read where they're used (`$json.body.text`, `$json.body.user_id`); no parsing node is needed.
 
 **Slack Data Access**:
 ```javascript
@@ -166,10 +155,12 @@ Channel ID: {{$json.body.channel_id}}
 ```
 1. Webhook (path: "github", POST)
 2. IF (check $json.body.action equals "opened")
-3. Set (extract PR details: title, author, url)
-4. Slack (notify #dev-team)
-5. Webhook Response (200 OK)
+3. Slack (notify #dev-team; title, author and URL read with the expressions below)
+4. Respond to Webhook (200 OK)
 ```
+
+The GitHub Trigger node registers the webhook and filters events for you; prefer it over a bare Webhook (service node
+first).
 
 **GitHub Data Access**:
 ```javascript
@@ -186,10 +177,9 @@ URL: {{$json.body.pull_request.html_url}}
 **Example** (temperature sensor):
 ```
 1. Webhook (path: "sensor-data", POST)
-2. Set (extract sensor readings)
-3. Postgres (insert into sensor_readings)
-4. IF (temperature > 80)
-5. Email (alert admin)
+2. Postgres (insert into sensor_readings; columns from $json.body.*)
+3. IF (temperature > 80)
+4. Email (alert admin)
 ```
 
 ---
@@ -214,7 +204,9 @@ URL: {{$json.body.pull_request.html_url}}
     // ⚠️ YOUR DATA IS HERE!
     "name": "John",
     "email": "john@example.com"
-  }
+  },
+  "webhookUrl": "https://n8n.example.com/webhook/form",
+  "executionMode": "production"
 }
 ```
 
@@ -241,45 +233,41 @@ URL: {{$json.body.pull_request.html_url}}
 
 ## Authentication & Security
 
-### 1. Query Parameter Token
-**Simple but less secure**
-```javascript
-// IF node - validate token
-{{$json.query.token}} equals "your-secret-token"
+### 1. Header or Basic Auth (shared secret)
+**Simple and enough for most internal callers**
+
+Set the Webhook node's `authentication` to `headerAuth` (or `basicAuth` / `jwtAuth`) and attach a credential. n8n
+rejects requests without the right header before the workflow runs. Never compare a token in an IF node: the secret
+then sits in the workflow JSON, which breaks the "secrets never go in text fields" rule.
+
+```json
+{ "httpMethod": "POST", "path": "orders", "authentication": "headerAuth", "responseMode": "responseNode", "options": {} }
 ```
 
-### 2. Header-Based Auth
-**Better security**
-```javascript
-// IF node - check header
-{{$json.headers['x-api-key']}} equals "your-api-key"
+Query-string tokens leak into logs and browser history; prefer a header.
+
+### 2. Signature Verification (HMAC)
+**Best security** (for webhooks from services like GitHub, Shopify, Stripe)
+
+```
+Webhook (options.rawBody: true)
+  → Crypto (typeVersion 2, action hmac, type SHA256, binaryData true, binaryPropertyName "data",
+            dataPropertyName "computedSignature" (default is "data"), encoding hex;
+            secret from a crypto credential)
+  → IF {{ $('Webhook').item.json.headers['x-hub-signature-256'] }} equals {{ 'sha256=' + $json.computedSignature }}
+      ├─ true  → process
+      └─ false → Respond to Webhook 401
 ```
 
-### 3. Signature Verification
-**Best security** (for webhooks from services like Stripe, GitHub)
-```javascript
-// Code node
-const crypto = require('crypto');
-const signature = $input.item.headers['x-signature'];
-const secret = $credentials.webhookSecret;
+- Compute over the raw body (`rawBody: true` puts it in binary `data`); `JSON.stringify($json.body)` changes the bytes.
+- Header name and prefix differ per provider (GitHub `x-hub-signature-256: sha256=…`, Shopify base64). Read their docs.
+- Use the provider's trigger node if n8n has one (GitHub Trigger, Stripe Trigger) before building this by hand.
+- Full JSON: `n8n-node-configuration` → NATIVE_NODES.md → "Webhook signature".
 
-const calculatedSig = crypto
-  .createHmac('sha256', secret)
-  .update(JSON.stringify($input.item.body))
-  .digest('hex');
+### 3. IP Allowlist
 
-if (signature !== `sha256=${calculatedSig}`) {
-  throw new Error('Invalid signature');
-}
-
-return $input.item.body;
-```
-
-### 4. IP Whitelist
-**Restrict access by IP** (n8n workflow settings)
-- Configure in workflow settings
-- Only allow specific IP ranges
-- Use for internal systems
+**Restrict access by IP** with the Webhook node's `options.ipWhitelist` ("IP(s) Allowlist"): comma-separated
+addresses or CIDR ranges; empty allows all. Good for internal callers with fixed addresses, on top of auth.
 
 ---
 
@@ -297,12 +285,12 @@ return $input.item.body;
 ```javascript
 {
   responseMode: "onReceived",
-  responseCode: 200
+  options: { responseCode: { values: { responseCode: 200 } } }   // Webhook v2+: a nested collection
 }
 ```
 
 ### lastNode (Custom Response)
-**Behavior**: Wait for workflow completion, send custom response
+**Behavior**: Wait for workflow completion, return the last node's output
 
 **Use when**:
 - Need to return data to caller
@@ -312,21 +300,17 @@ return $input.item.body;
 **Configuration**:
 ```javascript
 {
-  responseMode: "lastNode"
+  responseMode: "lastNode",
+  responseData: "firstEntryJson"  // or "allEntries"
 }
 ```
 
-**Then add Webhook Response node**:
+**For your own status code, headers or body**, set `responseMode: "responseNode"` and add a Respond to Webhook node:
 ```javascript
 {
-  statusCode: 200,
-  headers: {
-    "Content-Type": "application/json"
-  },
-  body: {
-    "id": "={{$json.record_id}}",
-    "status": "success"
-  }
+  respondWith: "json",
+  responseBody: "={{ { id: $json.record_id, status: 'success' } }}",
+  options: { responseCode: 200 }
 }
 ```
 
@@ -340,24 +324,27 @@ Main Flow:
   Webhook → [nodes...] → Success Response
 
 Error Flow:
-  Error Trigger → Log Error → Slack Alert → Error Response
+  Error Trigger → Log Error → Slack Alert
 ```
 
-**Error Trigger Configuration**:
+**Error Trigger Configuration**: the Error Trigger node has no parameters. The assignment is made in the workflow that can
+fail (`settings.errorWorkflow`), in the workflow settings or with `n8n_update_partial_workflow`:
 ```javascript
 {
-  workflowId: "current-workflow-id"
+  id: "main-workflow-id",
+  intent: "Assign the error workflow",
+  operations: [{ type: "updateSettings", settings: { errorWorkflow: "error-workflow-id" } }]
 }
 ```
+Publish the error workflow first, otherwise n8n answers "The selected error workflow has no published version."
 
-**Error Response** (if responseMode: "lastNode"):
+**Error Response** (if responseMode: "responseNode"): a Respond to Webhook node on the error output of the failing node
+(`onError: "continueErrorOutput"`). The error workflow runs as its own execution and cannot answer the caller.
 ```javascript
 {
-  statusCode: 500,
-  body: {
-    "status": "error",
-    "message": "Processing failed"
-  }
+  respondWith: "json",
+  responseBody: "={{ { error: 'internal_error', message: 'Processing failed' } }}",
+  options: { responseCode: 500 }
 }
 ```
 
@@ -367,23 +354,21 @@ Webhook → IF (validate) → [True: Process]
                        └→ [False: Error Response]
 ```
 
-**False Branch Response**:
+**False Branch Response** (Respond to Webhook):
 ```javascript
 {
-  statusCode: 400,
-  body: {
-    "status": "error",
-    "message": "Invalid data: missing email"
-  }
+  respondWith: "json",
+  responseBody: "={{ { error: 'validation_error', message: 'Invalid data: missing email' } }}",
+  options: { responseCode: 400 }
 }
 ```
 
 ### Pattern 3: Continue On Fail
-**Per-node setting**: Continue even if node fails
+**Per-node setting** (`onError`, replaces "Continue On Fail"): Continue even if node fails
 
 **Use case**: Non-critical notifications
 ```
-Webhook → Database (critical) → Slack (continueOnFail: true)
+Webhook → Database (critical) → Slack (onError: "continueRegularOutput")
 ```
 
 ---
@@ -418,7 +403,7 @@ curl -X POST https://n8n.example.com/webhook/form-submit \
 ## Performance Considerations
 
 ### Large Payloads
-- Webhook timeout: 120 seconds (default)
+- A test URL listens for 120 seconds and takes one call. A production webhook has no such limit; with `responseNode` the caller waits for the first Respond node. If the run ends without reaching one, n8n answers itself: 200 with an empty body, or 500 if the run failed
 - For large data, consider async processing:
   ```
   Webhook → Queue (Redis/DB) → Response (immediate)
@@ -428,7 +413,7 @@ curl -X POST https://n8n.example.com/webhook/form-submit \
   ```
 
 ### High Volume
-- Use "Execute Once" mode if processing all items together
+- To process all items together, collect them into one item with an Aggregate node ("Execute Once" takes only the first item and drops the rest)
 - Consider rate limiting
 - Monitor execution times
 - Scale n8n instance if needed
@@ -453,28 +438,28 @@ curl -X POST https://n8n.example.com/webhook/form-submit \
 ```
 
 ### 2. ❌ Wrong: Response mode confusion
-Using Webhook Response node with responseMode: "onReceived" (ignored)
+Using a Respond to Webhook node with responseMode: "onReceived" (from Webhook typeVersion 2 on every call then fails with a 500: "Unused Respond to Webhook node found in the workflow")
 
 ### ✅ Correct
-Set responseMode: "lastNode" to use Webhook Response node
+Set responseMode: "responseNode" to use a Respond to Webhook node (`lastNode` returns the last node's output instead)
 
 ### 3. ❌ Wrong: No validation
 Assuming data is always present and valid
 
 ### ✅ Correct
-Validate data early with IF node or Code node
+Validate data early with an IF node (per-field messages: the Code validator in `n8n-error-handling`)
 
 ### 4. ❌ Wrong: Hardcoded paths
 Using same path for dev/prod
 
 ### ✅ Correct
-Use environment variables: `{{$env.WEBHOOK_PATH_PREFIX}}/form-submit`
+Give each environment its own static path, for example `dev-form-submit` and `form-submit` (no expression, see `n8n-expression-syntax`; `$env` is also blocked by default since n8n 2.0)
 
 ---
 
 ## Real Template Examples
 
-From n8n template library (1,085 webhook templates):
+From n8n template library:
 
 **Simple Form to Slack**:
 ```
@@ -488,7 +473,7 @@ Webhook → Verify Signature → Update Database → Send Receipt → Notify Adm
 
 **Chat Bot**:
 ```
-Webhook → Parse Command → AI Agent → Format Response → Webhook Response
+Webhook → Parse Command → AI Agent → Format Response → Respond to Webhook
 ```
 
 Use `search_templates({query: "webhook"})` to find more!
@@ -500,7 +485,7 @@ Use `search_templates({query: "webhook"})` to find more!
 ### Setup
 - [ ] Choose descriptive webhook path
 - [ ] Configure HTTP method (POST most common)
-- [ ] Choose response mode (onReceived vs lastNode)
+- [ ] Choose response mode (onReceived, lastNode or responseNode)
 - [ ] Test webhook URL before connecting services
 
 ### Security
@@ -516,7 +501,9 @@ Use `search_templates({query: "webhook"})` to find more!
 - [ ] Log important data (for debugging)
 
 ### Error Handling
-- [ ] Add Error Trigger workflow
+- [ ] Add Error Trigger workflow (assigned in `settings.errorWorkflow`)
+- [ ] Publish sub-workflows and the error workflow before the main workflow
+- [ ] Set `settings.timezone` when dates or schedules matter (e.g. `$now`)
 - [ ] Validate required fields
 - [ ] Return appropriate error responses
 - [ ] Alert team on failures
@@ -541,5 +528,5 @@ Use `search_templates({query: "webhook"})` to find more!
 **Pattern**: Webhook → Validate → Transform → Action → Response
 
 **Related**:
-- [n8n Expression Syntax](../../n8n-expression-syntax/SKILL.md) - Accessing webhook data correctly
+- [n8n Expression Syntax](../n8n-expression-syntax/SKILL.md) - Accessing webhook data correctly
 - [http_api_integration.md](http_api_integration.md) - Making HTTP requests in response

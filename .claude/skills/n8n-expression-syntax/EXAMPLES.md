@@ -31,7 +31,9 @@ Real working examples from n8n workflows.
     "email": "john@example.com",
     "company": "Acme Corp",
     "message": "Interested in your product"
-  }
+  },
+  "webhookUrl": "https://n8n.example.com/webhook/contact-form",
+  "executionMode": "production"
 }
 ```
 
@@ -82,14 +84,21 @@ Message: Interested in your product
 **In Postgres Node** (INSERT statement):
 ```sql
 INSERT INTO users (user_id, name, email, role, synced_at)
-VALUES (
-  {{$json.data.users[0].id}},
-  '{{$json.data.users[0].name}}',
-  '{{$json.data.users[0].email}}',
-  '{{$json.data.users[0].role}}',
-  '{{$now.toFormat('yyyy-MM-dd HH:mm:ss')}}'
-)
+VALUES ($1, $2, $3, $4, $5)
 ```
+
+**Query Parameters** (`options.queryReplacement` in the node JSON):
+```javascript
+{{ [
+  $json.data.users[0].id,
+  $json.data.users[0].name,
+  $json.data.users[0].email,
+  $json.data.users[0].role,
+  $now.toFormat('yyyy-MM-dd HH:mm:ss')
+] }}
+```
+
+Never put `{{ }}` values straight into the SQL text: that allows SQL injection and breaks on a name like `O'Brien`.
 
 **Result**: User inserted with current timestamp
 
@@ -173,7 +182,9 @@ Thank you for your purchase!
 
 **Scenario**: Various date format outputs
 
-**Current Time**: 2025-10-20 14:30:45
+**Current Time**: 2025-10-20 14:30:45, workflow time zone UTC
+
+`$now` uses the workflow's time zone (`settings.timezone`), otherwise the instance default (America/New_York when `GENERIC_TIMEZONE` is not set). Tokens are Luxon tokens: `yyyy-MM-dd`, not `YYYY-MM-DD`.
 
 ### ISO Format
 ```javascript
@@ -365,6 +376,9 @@ Contact: {{$json['user data']['phone number']}}
 
 **Code Node**: Transform webhook data
 
+> This only shows the syntax difference inside a Code node. In a real workflow the same transform is one Edit Fields
+> field: `{{ $json.body.items.map(item => item.toUpperCase()) }}` — no Code node needed.
+
 **Input** (from Webhook node):
 ```json
 {
@@ -376,8 +390,9 @@ Contact: {{$json['user data']['phone number']}}
 
 **Code** (JavaScript):
 ```javascript
+// Mode: Run Once for All Items
 // ✅ Direct access (no {{ }})
-const items = $json.body.items;
+const items = $input.first().json.body.items;
 
 // Transform to uppercase
 const uppercased = items.map(item => item.toUpperCase());
@@ -405,19 +420,21 @@ return [{
 
 ## Example 10: Environment Variables
 
-**Setup**: Environment variable `API_KEY=secret123`
+**Setup**: Environment variables `BASE_URL=https://api.example.com` and `DEPLOY_REGION=eu`
+
+Use `$env` only for values that are not secret. API keys and tokens go into an n8n credential, never into a header or URL expression. Since n8n 2.0 `$env` is blocked by default, so these examples run only where the admin set `N8N_BLOCK_ENV_ACCESS_IN_NODE` to `false`.
 
 ### In HTTP Request (Headers)
 ```javascript
-Authorization: Bearer {{$env.API_KEY}}
+X-Region: {{$env.DEPLOY_REGION}}
 ```
-**Result**: `Authorization: Bearer secret123`
+**Result**: `X-Region: eu`
 
 ### In URL
 ```javascript
-https://api.example.com/data?key={{$env.API_KEY}}
+{{$env.BASE_URL}}/data
 ```
-**Result**: `https://api.example.com/data?key=secret123`
+**Result**: `https://api.example.com/data`
 
 ---
 
@@ -449,12 +466,12 @@ https://nominatim.openstreetmap.org/search?q={{$json.body.text}}&format=json
 ### Weather API (NWS)
 **URL**:
 ```
-https://api.weather.gov/points/{{$node["OpenStreetMap"].json[0].lat}},{{$node["OpenStreetMap"].json[0].lon}}
+https://api.weather.gov/points/{{$('OpenStreetMap').first().json.lat}},{{$('OpenStreetMap').first().json.lon}}
 ```
 
 ### Slack Message
 ```
-Weather for {{$json.body.text}}:
+Weather for {{$node["Webhook"].json.body.text}}:
 
 Temperature: {{$node["Weather API"].json.properties.temperature.value}}°C
 Conditions: {{$node["Weather API"].json.properties.shortForecast}}

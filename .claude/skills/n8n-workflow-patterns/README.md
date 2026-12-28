@@ -25,11 +25,11 @@ Teaches architectural patterns for building n8n workflows. Provides structure, b
 
 ## File Count
 
-7 files, ~3,700 lines total
+7 files
 
 ## Priority
 
-**HIGH** - Addresses 813 webhook searches (most common use case)
+**HIGH** - Addresses the most common use cases
 
 ## Dependencies
 
@@ -37,7 +37,7 @@ Teaches architectural patterns for building n8n workflows. Provides structure, b
 - search_nodes (find nodes for patterns)
 - get_node (understand node operations)
 - search_templates (find example workflows)
-- ai_agents_guide (AI pattern guidance)
+- tools_documentation with topic "ai_agents_guide" (AI pattern guidance)
 
 **Related skills**:
 - n8n MCP Tools Expert (find and configure nodes)
@@ -47,32 +47,36 @@ Teaches architectural patterns for building n8n workflows. Provides structure, b
 
 ## Coverage
 
-### The 5 Core Patterns
+### The 6 Core Patterns
 
-1. **Webhook Processing** (Most Common - 813 searches)
+1. **Webhook Processing** (Most Common)
    - Receive HTTP requests → Process → Respond
    - Critical gotcha: Data under $json.body
    - Authentication, validation, error handling
 
-2. **HTTP API Integration** (892 templates)
+2. **HTTP API Integration**
    - Fetch from REST APIs → Transform → Store/Use
    - Authentication methods, pagination, rate limiting
    - Error handling and retries
 
-3. **Database Operations** (456 templates)
+3. **Database Operations**
    - Read/Write/Sync database data
    - Batch processing, transactions, performance
    - Security: parameterized queries, read-only access
 
-4. **AI Agent Workflow** (234 templates, 270 AI nodes)
+4. **AI Agent Workflow**
    - AI agents with tool access and memory
    - 8 AI connection types
    - ANY node can be an AI tool
 
-5. **Scheduled Tasks** (28% of all workflows)
+5. **Scheduled Tasks**
    - Recurring automation workflows
    - Cron schedules, timezone handling
    - Monitoring and error handling
+
+6. **Batch Processing** (in SKILL.md)
+   - Process large datasets in chunks with API rate limits
+   - SplitInBatches loop, batchSize, nested loops
 
 ### Cross-Cutting Concerns
 
@@ -94,21 +98,21 @@ Teaches architectural patterns for building n8n workflows. Provides structure, b
 
 ## Key Features
 
-✅ **5 Proven Patterns**: Webhook, HTTP API, Database, AI Agent, Scheduled tasks
+✅ **6 Proven Patterns**: Webhook, HTTP API, Database, AI Agent, Scheduled tasks, Batch processing
 ✅ **Complete Examples**: Working workflow configurations for each pattern
 ✅ **Best Practices**: Proven approaches from real-world n8n usage
 ✅ **Common Gotchas**: Documented mistakes and their fixes
 ✅ **Integration Guide**: How patterns work with other skills
-✅ **Template Examples**: Real examples from 2,653+ n8n templates
+✅ **Template Examples**: Real examples from the n8n template library
 
 ## Files
 
-- **SKILL.md** (486 lines) - Pattern overview, selection guide, checklist
-- **webhook_processing.md** (554 lines) - Webhook patterns, data structure, auth
-- **http_api_integration.md** (763 lines) - REST APIs, pagination, rate limiting
-- **database_operations.md** (854 lines) - DB operations, batch processing, security
-- **ai_agent_workflow.md** (918 lines) - AI agents, tools, memory, 8 connection types
-- **scheduled_tasks.md** (845 lines) - Cron schedules, timezone, monitoring
+- **SKILL.md** - Pattern overview, selection guide, checklist
+- **webhook_processing.md** - Webhook patterns, data structure, auth
+- **http_api_integration.md** - REST APIs, pagination, rate limiting
+- **database_operations.md** - DB operations, batch processing, security
+- **ai_agent_workflow.md** - AI agents, tools, memory, 8 connection types
+- **scheduled_tasks.md** - Cron schedules, timezone, monitoring
 - **README.md** (this file) - Skill metadata
 
 ## Success Metrics
@@ -120,56 +124,28 @@ Teaches architectural patterns for building n8n workflows. Provides structure, b
 - Proper error handling implemented
 - Security best practices followed
 
-## Pattern Selection Stats
-
-Common workflow composition:
-
-**Trigger Distribution**:
-- Webhook: 35% (most common)
-- Schedule: 28%
-- Manual: 22%
-- Service triggers: 15%
-
-**Transformation Nodes**:
-- Set: 68%
-- Code: 42%
-- IF: 38%
-- Switch: 18%
-
-**Output Channels**:
-- HTTP Request: 45%
-- Slack: 32%
-- Database: 28%
-- Email: 24%
-
-**Complexity**:
-- Simple (3-5 nodes): 42%
-- Medium (6-10 nodes): 38%
-- Complex (11+ nodes): 20%
-
 ## Critical Insights
 
 **Webhook Processing**:
-- 813 searches (most common use case!)
 - #1 gotcha: Data under $json.body (not $json directly)
-- Must choose response mode: onReceived vs lastNode
+- Must choose response mode: onReceived, lastNode or responseNode
 
 **API Integration**:
 - Authentication via credentials (never hardcode!)
 - Pagination essential for large datasets
 - Rate limiting prevents API bans
-- continueOnFail: true for error handling
+- `onError` (`continueErrorOutput` or `continueRegularOutput`) for error handling
 
 **Database Operations**:
 - Always use parameterized queries (SQL injection prevention)
 - Batch processing for large datasets
 - Read-only access for AI tools
-- Transaction handling for multi-step operations
+- Transaction handling for multi-step operations (one Execute Query node with `options.queryBatching: "transaction"`)
 
 **AI Agents**:
 - 8 AI connection types (ai_languageModel, ai_tool, ai_memory, etc.)
 - ANY node can be an AI tool (connect to ai_tool port)
-- Memory essential for conversations (Window Buffer recommended)
+- Memory essential for conversations (Simple Memory recommended)
 - Tool descriptions critical (AI uses them to decide when to call)
 
 **Scheduled Tasks**:
@@ -183,7 +159,8 @@ Common workflow composition:
 Every pattern follows this checklist:
 
 ### Planning Phase
-- [ ] Identify the pattern (webhook, API, database, AI, scheduled)
+- [ ] Identify the pattern (webhook, API, database, AI, scheduled, batch)
+- [ ] Look for a fitting template first (search_templates)
 - [ ] List required nodes (use search_nodes)
 - [ ] Understand data flow (input → transform → output)
 - [ ] Plan error handling strategy
@@ -192,7 +169,7 @@ Every pattern follows this checklist:
 - [ ] Create workflow with appropriate trigger
 - [ ] Add data source nodes
 - [ ] Configure authentication/credentials
-- [ ] Add transformation nodes (Set, Code, IF)
+- [ ] Add transformation nodes (native first: Filter, IF, Summarize, Merge…; Code only with a `Why Code:` note)
 - [ ] Add output/action nodes
 - [ ] Configure error handling
 
@@ -203,22 +180,19 @@ Every pattern follows this checklist:
 - [ ] Handle edge cases
 
 ### Deployment Phase
-- [ ] Review workflow settings
+- [ ] Review workflow settings (`settings.timezone` when dates or schedules matter)
+- [ ] Document workflow with sticky notes
+- [ ] Go through the security checklist
+- [ ] Publish sub-workflows and the error workflow first
 - [ ] Activate workflow
 - [ ] Monitor first executions
-- [ ] Document workflow
 
 ## Real Template Examples
 
 **Weather to Slack** (Template #2947):
 ```
-Schedule (daily 8 AM) → HTTP Request (weather) → Set → Slack
+Schedule (daily 8 AM) → HTTP Request (weather) → Slack (message built with expressions)
 ```
-
-**Webhook Processing**: 1,085 templates
-**HTTP API Integration**: 892 templates
-**Database Operations**: 456 templates
-**AI Workflows**: 234 templates
 
 Use `search_templates` to find examples for your use case!
 
@@ -248,4 +222,4 @@ Use `search_templates` to find examples for your use case!
 ---
 
 **Part of**: n8n-skills repository
-**Conceived by**: Romuald Członkowski - [www.aiadvisors.pl/en](https://www.aiadvisors.pl/en)
+**Conceived by**: Romuald Członkowski - [aiadvisors.pl/en](https://aiadvisors.pl/en)

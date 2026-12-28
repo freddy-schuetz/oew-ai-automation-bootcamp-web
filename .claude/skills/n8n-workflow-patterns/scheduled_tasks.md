@@ -19,10 +19,10 @@ Schedule Trigger → [Fetch Data] → [Process] → [Deliver] → [Log/Notify]
 ### 1. Schedule Trigger
 **Purpose**: Execute workflow at specified times
 
-**Modes**:
-- **Interval** - Every X minutes/hours/days
-- **Cron** - Specific times (advanced)
-- **Days & Hours** - Simple recurring schedule
+**Modes** (set by `field` in each entry of `rule.interval`):
+- **Interval** - Every X minutes/hours/days (`seconds`, `minutes`, `hours`, `days`)
+- **Cron** - Specific times (advanced; `cronExpression`)
+- **Days & Hours** - Simple recurring schedule (`days`, `weeks`, `months` with `triggerAtHour`)
 
 ### 2. Data Source
 **Common sources**:
@@ -57,6 +57,8 @@ Schedule Trigger → [Fetch Data] → [Process] → [Deliver] → [Log/Notify]
 
 ## Schedule Configuration
 
+Every schedule is an entry in `rule.interval`, and one trigger can hold several entries. Parameters such as `mode`, `unit`, `hour` or `daysAndHours` do not exist: `validate_node` still reports them as valid, but the trigger then runs on its default schedule.
+
 ### Interval Mode
 **Best for**: Simple recurring tasks
 
@@ -64,23 +66,17 @@ Schedule Trigger → [Fetch Data] → [Process] → [Deliver] → [Log/Notify]
 ```javascript
 // Every 15 minutes
 {
-  mode: "interval",
-  interval: 15,
-  unit: "minutes"
+  rule: { interval: [{ field: "minutes", minutesInterval: 15 }] }
 }
 
 // Every 2 hours
 {
-  mode: "interval",
-  interval: 2,
-  unit: "hours"
+  rule: { interval: [{ field: "hours", hoursInterval: 2, triggerAtMinute: 0 }] }
 }
 
 // Every day at midnight
 {
-  mode: "interval",
-  interval: 1,
-  unit: "days"
+  rule: { interval: [{ field: "days", daysInterval: 1, triggerAtHour: 0, triggerAtMinute: 0 }] }
 }
 ```
 
@@ -89,22 +85,36 @@ Schedule Trigger → [Fetch Data] → [Process] → [Deliver] → [Log/Notify]
 
 **Examples**:
 ```javascript
-// Weekdays at 9 AM
+// Weekdays at 9 AM (triggerAtDay: 1 = Monday ... 6 = Saturday, 0 = Sunday)
 {
-  mode: "daysAndHours",
-  days: ["monday", "tuesday", "wednesday", "thursday", "friday"],
-  hour: 9,
-  minute: 0
+  rule: {
+    interval: [{
+      field: "weeks",
+      weeksInterval: 1,
+      triggerAtDay: [1, 2, 3, 4, 5],
+      triggerAtHour: 9,
+      triggerAtMinute: 0
+    }]
+  }
 }
 
 // Every Monday at 6 PM
 {
-  mode: "daysAndHours",
-  days: ["monday"],
-  hour: 18,
-  minute: 0
+  rule: {
+    interval: [{
+      field: "weeks",
+      weeksInterval: 1,
+      triggerAtDay: [1],
+      triggerAtHour: 18,
+      triggerAtMinute: 0
+    }]
+  }
 }
 ```
+
+### Timezone Gotcha (applies to all modes)
+
+`triggerAtHour` values and cron expressions use the **workflow's timezone setting, otherwise the instance timezone, not UTC**. The instance timezone comes from the `GENERIC_TIMEZONE` env var; when that is not set, it is n8n's built-in default `America/New_York`, not the timezone of the host system. A trigger set to hour 21 on an instance with `GENERIC_TIMEZONE=America/Edmonton` fires at 9 PM in Edmonton, not 21:00 UTC. Set the workflow timezone explicitly in every scheduled workflow.
 
 ### Cron Mode (Advanced)
 **Best for**: Complex schedules
@@ -113,20 +123,17 @@ Schedule Trigger → [Fetch Data] → [Process] → [Deliver] → [Log/Notify]
 ```javascript
 // Every weekday at 9 AM
 {
-  mode: "cron",
-  expression: "0 9 * * 1-5"
+  rule: { interval: [{ field: "cronExpression", expression: "0 9 * * 1-5" }] }
 }
 
 // First day of every month at midnight
 {
-  mode: "cron",
-  expression: "0 0 1 * *"
+  rule: { interval: [{ field: "cronExpression", expression: "0 0 1 * *" }] }
 }
 
-// Every 15 minutes during business hours (9 AM - 5 PM) on weekdays
+// Every 15 minutes during business hours (9 AM - 5 PM) on weekdays; last run 4:45 PM
 {
-  mode: "cron",
-  expression: "*/15 9-17 * * 1-5"
+  rule: { interval: [{ field: "cronExpression", expression: "*/15 9-16 * * 1-5" }] }
 }
 ```
 
@@ -145,6 +152,8 @@ Schedule Trigger → [Fetch Data] → [Process] → [Deliver] → [Log/Notify]
 0 0 1,15 * *     1st and 15th of each month
 ```
 
+**Missed runs** (typeVersion 1.4 and later): `misfirePolicy`, next to `rule`, decides what happens to a run that was missed. `"skip"` (default) does not run it, `"coalesce"` runs the most recent missed execution per rule, `"coalesce_owner"` runs only the most recent missed execution. Set it explicitly when a missed run matters, e.g. for a daily report or a backup.
+
 ---
 
 ## Common Use Cases
@@ -162,20 +171,16 @@ Schedule Trigger → [Fetch Data] → [Process] → [Deliver] → [Log/Notify]
    WHERE date = CURRENT_DATE - INTERVAL '1 day'
    GROUP BY date
 
-3. Code (calculate metrics)
-   - Total revenue
-   - Order count
-   - Average order value
-   - Comparison to previous day
+3. Email (send to team@company.com)
+   Subject: Daily Sales Report - {{ $json.date }}
+   Body: HTML built with expressions, e.g. average order value {{ ($json.total / $json.orders).toFixed(2) }}
 
-4. Set (format email body)
-   Subject: Daily Sales Report - {{$json.date}}
-   Body: Formatted HTML with metrics
-
-5. Email (send to team@company.com)
-
-6. Slack (post summary to #sales)
+4. Slack (post summary to #sales)
 ```
+
+The query already returns the totals, so no transform node is needed. For a day-over-day comparison, return both days
+from the same SQL (or Summarize over two days' rows) rather than computing it in Code.
+
 
 ### 2. Data Synchronization
 **Flow**: Schedule → Fetch from source → Transform → Write to target
@@ -184,19 +189,17 @@ Schedule Trigger → [Fetch Data] → [Process] → [Deliver] → [Log/Notify]
 ```
 1. Schedule (every hour)
 
-2. Set (store last sync time)
-   SELECT MAX(synced_at) FROM sync_log
+2. Postgres (get last sync time)
+   SELECT MAX(synced_at) AS last_sync FROM sync_log
 
 3. HTTP Request (fetch new CRM contacts since last sync)
    GET /api/contacts?updated_since={{$json.last_sync}}
 
 4. IF (check if new records exist)
 
-5. Set (transform CRM schema to warehouse schema)
+5. Postgres (warehouse - UPSERT contacts, matched on the CRM id: changed contacts and the newest one of the last run come again; map CRM fields to warehouse columns in the node's column slots)
 
-6. Postgres (warehouse - INSERT new contacts)
-
-7. Postgres (UPDATE sync_log SET synced_at = NOW())
+7. Postgres (UPDATE sync_log SET synced_at = $1; $1 = the newest updated_at among the contacts read, not NOW(); executeOnce: true)
 
 8. IF (error occurred)
    └─ Slack (alert #data-team)
@@ -210,10 +213,11 @@ Schedule Trigger → [Fetch Data] → [Process] → [Deliver] → [Log/Notify]
 1. Schedule (every 5 minutes)
 
 2. HTTP Request (GET https://example.com/health)
-   - timeout: 10 seconds
-   - continueOnFail: true
+   - options: timeout 2000 (ms), response.response: { neverError: true, fullResponse: true }
+   - onError: "continueRegularOutput"
 
-3. IF (status !== 200 OR response_time > 2000ms)
+3. IF ($json.error exists, operator type Object, OR $json.statusCode !== 200, type Number)
+   - too slow or unreachable → $json.error, wrong status → $json.statusCode
 
 4. Redis (check alert cooldown - don't spam)
    - Key: alert:website_down
@@ -244,14 +248,16 @@ Schedule Trigger → [Fetch Data] → [Process] → [Deliver] → [Log/Notify]
 
 3. IF (records exist)
 
-4. Code (export to JSON for archive)
+4. Convert To File (operation toJson: all rows into one archive file)
 
 5. Google Drive (upload archive file)
-   - Filename: logs_archive_{{$now.format('YYYY-MM-DD')}}.json
+   - Filename: logs_archive_{{ $now.format('yyyy-MM-dd') }}.json
 
 6. Postgres (DELETE archived records)
    DELETE FROM logs
-   WHERE id IN ({{$json.archived_ids}})
+   WHERE id = ANY(string_to_array($1, ',')::bigint[])
+   - Query Parameters (options.queryReplacement), never {{ }} values straight in the SQL:
+     {{ [$('Find old records').all().map(row => row.json.id).join(',')] }}
 
 7. Slack (report: "Archived X records, deleted Y records")
 ```
@@ -269,21 +275,19 @@ Schedule Trigger → [Fetch Data] → [Process] → [Deliver] → [Log/Notify]
    AND created_at > NOW() - INTERVAL '7 days'
    LIMIT 100
 
-3. Split In Batches (10 contacts per batch)
+3. Loop Over Items (10 contacts per batch)
 
-4. HTTP Request (call Clearbit enrichment API)
-   - For each contact domain
-   - Rate limit: wait 1 second between batches
+4. Clearbit (Company → Enrich; domain = {{ $json.email.extractDomain() }})
 
-5. Set (map API response to database schema)
+5. Postgres (UPDATE contacts with company data; map the Clearbit fields in the column slots)
 
-6. Postgres (UPDATE contacts with company data)
+6. Wait (1 second - rate limiting)
 
-7. Wait (1 second - rate limiting)
+7. Loop (back to step 3, the Loop Over Items node, until all batches processed)
 
-8. Loop (back to step 4 until all batches processed)
+8. Aggregate (on the loop's done output, aggregateAllItemData: all contacts into one item, otherwise Email sends one mail per contact)
 
-9. Email (summary: "Enriched X contacts")
+9. Email (summary: "Enriched {{ $json.data.length }} contacts")
 ```
 
 ### 6. Backup Automation
@@ -293,17 +297,18 @@ Schedule Trigger → [Fetch Data] → [Process] → [Deliver] → [Log/Notify]
 ```
 1. Schedule (daily at 2 AM)
 
-2. Code (execute pg_dump)
-   const { exec } = require('child_process');
-   exec('pg_dump -h db.example.com mydb > backup.sql')
+2. Execute Command (pg_dump -h db.example.com mydb | gzip > /backups/backup.sql.gz)
+   - Self-hosted only, and blocked by default: the admin of the instance must re-enable the node (`NODES_EXCLUDE`).
+     A Code node can't do this either: child_process is not available in the sandbox.
+   - Often better outside n8n: a cron job or the database's own backup tool, with n8n only checking the result.
 
-3. Code (compress backup)
-   const zlib = require('zlib');
-   // Compress backup.sql to backup.sql.gz
+3. Read/Write Files from Disk (read /backups/backup.sql.gz as binary)
+   - n8n 2.x allows file access only inside `N8N_RESTRICT_FILE_ACCESS_TO` (default `~/.n8n-files`): the folder has to be allowed there.
+   - For a file that isn't compressed yet, the Compression node gzips it.
 
 4. AWS S3 (upload compressed backup)
    - Bucket: backups
-   - Key: db/backup-{{$now.format('YYYY-MM-DD')}}.sql.gz
+   - Key: db/backup-{{$now.format('yyyy-MM-dd')}}.sql.gz
 
 5. AWS S3 (list old backups)
    - Keep last 30 days only
@@ -346,6 +351,8 @@ Schedule Trigger → [Fetch Data] → [Process] → [Deliver] → [Log/Notify]
 
 ## Timezone Considerations
 
+Without a workflow timezone, schedules and expressions use the instance default (`America/New_York` if `GENERIC_TIMEZONE` is not set). The Code node can even differ from expressions, because its task runner has its own environment: on one instance `{{ $now }}` gave New York time and the Code node gave Europe/Berlin. With `settings.timezone` set, both follow it. So set the workflow timezone wherever a schedule, `$now` or `$today` is used.
+
 ### Set Workflow Timezone
 ```javascript
 // In workflow settings
@@ -375,12 +382,13 @@ UTC                 - Universal Time
 // Will be off by 1 hour during DST transitions
 
 // ✅ Good: Set workflow timezone
+// Workflow settings
 {
-  timezone: "America/New_York",
-  schedule: {
-    mode: "daysAndHours",
-    hour: 9  // Always 9 AM Eastern, regardless of DST
-  }
+  timezone: "America/New_York"
+}
+// Schedule Trigger: always 9 AM Eastern, regardless of DST
+{
+  rule: { interval: [{ field: "days", daysInterval: 1, triggerAtHour: 9, triggerAtMinute: 0 }] }
 }
 ```
 
@@ -400,15 +408,16 @@ Schedule → Fetch → Process → Deliver
 **Error**:
 ```
 Error Trigger (for main workflow)
-  → Set (extract error details)
-  → Slack (#ops-team: "❌ Scheduled job failed")
-  → Email (admin alert)
-  → Postgres (log error for analysis)
+  ├─→ Slack (#ops-team: "❌ Scheduled job failed"; details from the trigger payload with expressions)
+  ├─→ Email (admin alert)
+  └─→ Postgres (log error for analysis)
 ```
+
+Publish the error workflow first, then set its ID as `errorWorkflow` in the main workflow's settings.
 
 ### Pattern 2: Retry with Backoff
 ```
-Schedule → HTTP Request (continueOnFail: true)
+Schedule → HTTP Request (onError: "continueRegularOutput")
   → IF (error)
     ├─ Wait (5 minutes)
     ├─ HTTP Request (retry 1)
@@ -421,13 +430,14 @@ Schedule → HTTP Request (continueOnFail: true)
 
 ### Pattern 3: Partial Failure Handling
 ```
-Schedule → Split In Batches
-  → Process (continueOnFail: true)
-  → Code (track successes and failures)
-  → Report:
-    "✅ Processed: 95/100"
-    "❌ Failed: 5/100"
+Schedule → Process (onError: continueErrorOutput)
+  ├─ success output → Summarize (count) ─┐
+  └─ error output   → Summarize (count) ─┴→ Merge (combine by position) → Report:
+       "✅ Processed: 95/100"
+       "❌ Failed: 5/100"
 ```
+
+If nothing failed, or everything did, one Merge input stays empty, and combine by position then outputs nothing: a total failure would send no report. Set `options.includeUnpaired: true` and treat a missing count as 0. Name the two count fields differently (or set `options.clashHandling.values.resolveClash: "addSuffix"`), otherwise the second count overwrites the first.
 
 ---
 
@@ -443,8 +453,8 @@ Schedule → Query (LIMIT 10000)
   → Loop
 ```
 
-### 2. Parallel Processing
-When operations are independent:
+### 2. Independent Branches
+When operations are independent (n8n runs the branches one after the other, so this saves no time; for real concurrency see `n8n-subworkflows`):
 
 ```
 Schedule
@@ -506,11 +516,8 @@ Schedule
 ### Pattern 2: Metrics Collection
 ```
 Schedule → [Execute]
-  → Code (calculate metrics)
-    - Duration
-    - Records processed
-    - Success rate
-  → HTTP Request (send to monitoring system)
+  → Summarize (records processed, successes)
+  → HTTP Request (send to monitoring system; duration = {{ $now.diffTo($('Record start').item.json.started_at, 'seconds') }})
     - Datadog, Prometheus, etc.
 ```
 
@@ -519,7 +526,7 @@ Daily/weekly execution summaries:
 
 ```
 Schedule (daily at 6 PM) → Query execution logs
-  → Code (aggregate today's executions)
+  → Summarize (count executions, split by status)
   → Email (summary report)
     "Today's Workflow Executions:
      - 24/24 successful
@@ -542,11 +549,8 @@ Manual Trigger (for testing)
 ```
 
 ### 2. Test with Different Times
-```javascript
-// Code node - simulate different times
-const testTime = new Date('2024-01-15T09:00:00Z');
-return [{ json: { currentTime: testTime } }];
-```
+Pin a constant item instead of the trigger: an Edit Fields node with `currentTime` = `2024-01-15T09:00:00Z`, and
+downstream expressions read `$json.currentTime` instead of `$now` while testing.
 
 ### 3. Dry Run Mode
 ```
@@ -561,16 +565,12 @@ Schedule → Set (dryRun: true)
 ```javascript
 // Testing: every 1 minute
 {
-  mode: "interval",
-  interval: 1,
-  unit: "minutes"
+  rule: { interval: [{ field: "minutes", minutesInterval: 1 }] }
 }
 
 // Production: every 1 hour
 {
-  mode: "interval",
-  interval: 1,
-  unit: "hours"
+  rule: { interval: [{ field: "hours", hoursInterval: 1, triggerAtMinute: 0 }] }
 }
 ```
 
@@ -706,10 +706,11 @@ Use `search_templates({query: "schedule"})` to find more!
 - [ ] Validate output quality
 
 ### Deployment
-- [ ] Document workflow purpose
+- [ ] Document workflow purpose with sticky notes
 - [ ] Set up monitoring
 - [ ] Configure alerts
-- [ ] Activate workflow in n8n UI ⚠️ **Manual activation required** (API/MCP cannot activate)
+- [ ] Go through the security checklist
+- [ ] Activate workflow (`activateWorkflow` operation of `n8n_update_partial_workflow`, or "Publish" in the n8n UI)
 - [ ] Test in production (short interval first)
 - [ ] Monitor first few executions
 
@@ -721,8 +722,8 @@ Use `search_templates({query: "schedule"})` to find more!
 **Change schedule based on conditions**:
 
 ```
-Schedule (check every hour) → Code (check if it's time to run)
-  → IF (business hours AND weekday)
+Schedule (check every hour)
+  → IF ({{ $now.weekday <= 5 && $now.hour >= 9 && $now.hour < 17 }})
     └─ Execute workflow
   → ELSE
     └─ Skip

@@ -1,6 +1,6 @@
 ---
 name: n8n-mcp-tools-expert
-description: Expert guide for using n8n-mcp MCP tools effectively. Use when searching for nodes, validating configurations, accessing templates, managing workflows, or using any n8n-mcp tool. Provides tool selection guidance, parameter formats, and common patterns.
+description: "Call the n8n-mcp tools correctly. Use before searching nodes, reading node schemas, validating, creating, updating or testing workflows, reading executions, deploying templates, or managing folders, credentials, data tables, variables, versions and security audits through n8n-mcp. Covers nodeType formats, update operations and connection types."
 ---
 
 # n8n MCP Tools Expert
@@ -17,13 +17,21 @@ n8n-mcp provides tools organized into categories:
 2. **Configuration Validation** → [VALIDATION_GUIDE.md](VALIDATION_GUIDE.md)
 3. **Workflow Management** → [WORKFLOW_GUIDE.md](WORKFLOW_GUIDE.md)
 4. **Template Library** - Search and deploy 2,700+ real workflows
-5. **Documentation & Guides** - Tool docs, AI agent guide, Code node guides
+5. **Data Tables** - Manage n8n data tables, rows and columns (`n8n_manage_datatable`)
+6. **Workflow Folders** - Folder CRUD + workflow placement (`n8n_manage_folders`)
+7. **Variables** - Instance variables read as `{{ $vars.KEY }}` (`n8n_manage_variables`, needs a license that includes Variables)
+8. **Credential Management** - Full credential CRUD + schema discovery (`n8n_manage_credentials`)
+9. **Security & Audit** - Instance security auditing with custom deep scan (`n8n_audit_instance`)
+10. **Documentation & Guides** - Tool docs, AI agent guide, Code node guides
+11. **Agents** - Create, configure, validate, run and publish persisted n8n Agents (`n8n_manage_agents`, requires `N8N_MCP_ACCESS_TOKEN`)
+12. **Node Resource Resolution** - Resolve live dropdown/resource-locator values with a real credential (`n8n_explore_node_resources`, requires `N8N_MCP_ACCESS_TOKEN`)
+13. **Instance Catalog** - List projects and tags (`n8n_list_catalog`)
 
 ---
 
 ## Quick Reference
 
-### Most Used Tools (by success rate)
+### Most Used Tools
 
 | Tool | Use When | Speed |
 |------|----------|-------|
@@ -31,9 +39,18 @@ n8n-mcp provides tools organized into categories:
 | `get_node` | Understanding node operations (detail="standard") | <10ms |
 | `validate_node` | Checking configurations (mode="full") | <100ms |
 | `n8n_create_workflow` | Creating workflows | 100-500ms |
-| `n8n_update_partial_workflow` | Editing workflows (MOST USED!) | 50-200ms |
+| `n8n_update_partial_workflow` | Editing workflows | 50-200ms |
 | `validate_workflow` | Checking complete workflow | 100-500ms |
 | `n8n_deploy_template` | Deploy template to n8n instance | 200-500ms |
+| `n8n_manage_datatable` | Managing data tables and rows | 50-500ms |
+| `n8n_manage_folders` | Folder CRUD + organizing workflows | 100-500ms |
+| `n8n_manage_variables` | Instance variables (`$vars`) | 100-500ms |
+| `n8n_manage_credentials` | Credential CRUD + schema discovery | 50-500ms |
+| `n8n_audit_instance` | Security audit (built-in + custom scan) | 500-5000ms |
+| `n8n_autofix_workflow` | Auto-fix validation errors | 200-1500ms |
+| `n8n_manage_agents` | Persisted n8n Agent CRUD/validate/publish | 150-400ms; `call` action: 5-60s |
+| `n8n_explore_node_resources` | Resolve live loadOptions/listSearch values | 200 ms - 5 s |
+| `n8n_list_catalog` | List projects or tags | 50-300ms |
 
 ---
 
@@ -63,18 +80,18 @@ get_node({nodeType: "nodes-base.slack", mode: "docs"})
 // Returns: markdown documentation
 ```
 
-**Common pattern**: search → get_node (18s average)
+**Common pattern**: search → get_node
 
 ### Validating Configuration
 
 **Workflow**:
 ```
-1. validate_node({nodeType, config: {}, mode: "minimal"}) - Check required fields
+1. validate_node({nodeType, config: {resource, operation}, mode: "minimal"}) - Check required fields (with an empty config a node with resources reports nothing)
 2. validate_node({nodeType, config, profile: "runtime"}) - Full validation
 3. [Repeat] Fix errors, validate again
 ```
 
-**Common pattern**: validate → fix → validate (23s thinking, 58s fixing per cycle)
+**Common pattern**: validate → fix → validate
 
 ### Managing Workflows
 
@@ -84,10 +101,35 @@ get_node({nodeType: "nodes-base.slack", mode: "docs"})
 2. n8n_validate_workflow({id})
 3. n8n_update_partial_workflow({id, operations: [...]})
 4. n8n_validate_workflow({id}) again
-5. n8n_update_partial_workflow({id, operations: [{type: "activateWorkflow"}]})
+5. Test, document with sticky notes, go through the security checklist
+6. n8n_update_partial_workflow({id, operations: [{type: "activateWorkflow"}]})
 ```
 
-**Common pattern**: iterative updates (56s average between edits)
+**Common pattern**: iterative updates
+
+**Never edit an active or production workflow directly**: work on a copy. Validation alone is not enough to activate: test, document and check security first.
+
+**Publish order**: activate sub-workflows and the error workflow first, then the workflow that uses them. Otherwise n8n refuses the activation or the `errorWorkflow` setting (see [WORKFLOW_GUIDE.md](WORKFLOW_GUIDE.md#activation-operations)).
+
+### Critical: Node JSON Hygiene When Creating Workflows
+
+Three structural mistakes in generated node JSON break the n8n UI even when the workflow validates:
+
+1. **Never emit a `credentials` block with a placeholder ID.** A fake ID like `"id": "REPLACE_ME"` renders the credential selector permanently disabled and non-clickable in the n8n UI ("No credentials yet") — the user has to recreate the node from scratch. If you don't know the real credential ID, **omit the `credentials` block entirely**; an absent block shows a normal empty dropdown the user can click. Use `n8n_manage_credentials({action: "list"})` to discover real credential IDs first.
+
+```javascript
+// ❌ Breaks the credential selector
+"credentials": {"httpHeaderAuth": {"id": "REPLACE_ME", "name": "My API Key"}}
+
+// ✅ Unknown ID → omit credentials block; user picks in UI
+// ✅ Known ID (from n8n_manage_credentials list) → use the real ID
+```
+
+2. **Generate UUID v4 values for node `id`** — not human-readable strings like `"http-list-node"`. n8n's frontend uses node IDs for form binding and credential component initialization; non-UUID IDs cause subtle UI breakage.
+
+3. **Use the current `typeVersion`** for each node — check `get_node` rather than hardcoding remembered versions (e.g. httpRequest is at 4.4+, not 4.2).
+
+**Long Code nodes**: about 4 KB of `jsCode` with umlauts, quotes and backslashes arrive intact through `addNode` (measured with n8n-mcp 2.105.0). With n8n-mcp 2.84 the same call failed from about 2 KB. On an older server, or after sending much longer code, read the node back with `n8n_get_workflow({id, mode: "filtered", nodeNames: ["..."]})`. Run the logic outside n8n first (`node script.js` with sample data): n8n saves broken code without complaint and fails only at runtime.
 
 ---
 
@@ -135,265 +177,48 @@ get_node({nodeType: "nodes-base.slack", mode: "docs"})
 
 ---
 
-## Large Code Nodes: ship them with create
-
-When an agent writes a Code node, the whole `jsCode` travels inside the tool call. Large
-nested payloads can be truncated on the way out, and the failure looks like malformed JSON
-rather than a size limit — so it is easy to misread as a syntax error in your code.
-
-Measured on 19.09.2026 (n8n 2.38.7, n8n-mcp 2.84): `n8n_create_workflow` carried a Code node
-of **12,533 characters** without trouble, umlauts in regexes included. The same code sent via
-`n8n_update_partial_workflow` with `addNode` failed at roughly **2 KB**. A short Code node in
-the same call went through fine, so it is the payload size, not the operation.
-
-**Practical rules:**
-- Ship Code nodes **with the initial `n8n_create_workflow` call** whenever you can.
-- Keep any Code node you add later via `addNode` or `updateNode` **under roughly 1.5 KB**.
-- Longer logic: split it across several smaller Code nodes, or rebuild the workflow with
-  `n8n_create_workflow` instead of patching it.
-- Test the logic outside n8n first (plain `node script.js` with a small harness). n8n stores
-  broken code silently and only fails at runtime — and debugging it in the editor in front of
-  an audience is the worst place to find out.
-
-## AI connections need `sourceOutput`, not `sourcePort`
-
-When wiring a model, tool or memory node to an Agent or Chain via
-`n8n_update_partial_workflow`, the connection type goes in **`sourceOutput`**:
-
-```json
-{"type": "addConnection", "source": "Claude", "target": "Extract data",
- "sourceOutput": "ai_languageModel"}
-```
-
-Passing `sourcePort: "ai_languageModel"` is accepted without complaint and stored
-as a plain `main` connection. The workflow looks right in the editor and fails at
-runtime with `A Model sub-node must be connected and enabled`.
-
-Valid values: `ai_languageModel`, `ai_tool`, `ai_memory`, `ai_embedding`,
-`ai_vectorStore`, `ai_outputParser`, `ai_document`, `ai_textSplitter`.
-
 ## Common Mistakes
 
-### Mistake 1: Wrong nodeType Format
-
-**Problem**: "Node not found" error
+Nine recurring mistakes. Three are worth showing in full because they break calls or silently corrupt structure:
 
 ```javascript
-// WRONG
-get_node({nodeType: "slack"})  // Missing prefix
-get_node({nodeType: "n8n-nodes-base.slack"})  // Wrong prefix
+// nodeType prefix (search/validate tools want the SHORT form)
+get_node({nodeType: "slack"})              // ❌ missing prefix → "Node not found"
+get_node({nodeType: "n8n-nodes-base.slack"}) // ❌ FULL prefix is for workflow tools
+get_node({nodeType: "nodes-base.slack"})     // ✅
 
-// CORRECT
-get_node({nodeType: "nodes-base.slack"})
+// credentials must be nested by type with {id, name} — not a flat string
+updates: {credentials: "myApiKey"}                              // ❌
+updates: {credentials: {httpHeaderAuth: {id: "abc123", name: "My API Key"}}}  // ✅
+
+// AI connections need sourceOutput, not sourcePort
+{type: "addConnection", source: "HTTP Request Tool", target: "AI Agent", sourcePort: "ai_tool"}    // ❌ stored silently as a normal main connection
+{type: "addConnection", source: "HTTP Request Tool", target: "AI Agent", sourceOutput: "ai_tool"}  // ✅
 ```
 
-### Mistake 2: Using detail="full" by Default
+| # | Mistake | Fix |
+|---|---------|-----|
+| 1 | Wrong nodeType format | SHORT `nodes-base.*` for search/validate; FULL `n8n-nodes-base.*` for workflow tools (see above) |
+| 2 | `detail: "full"` by default | Default `standard` covers 95%; reach for `docs`/`search_properties` instead of `full` |
+| 3 | No validation profile | The tool's default is `ai-friendly`, so pass `profile: "runtime"` explicitly (`minimal`/`ai-friendly`/`strict` for other stages) |
+| 4 | Ignoring auto-sanitization | Only nodes touched by an operation of `n8n_update_partial_workflow` are completed (operator structures, IF/Switch metadata), not on create and not other nodes, so write `singleValue: true` and `conditions.options` yourself; it can't fix broken connections or branch-count mismatches |
+| 5 | Not using smart parameters | Use `branch: "true"` / `case: 0` instead of fragile `sourceIndex` math |
+| 6 | Omitting `intent` | Always include `intent` on `n8n_update_partial_workflow` for better responses |
+| 7 | `parameters` instead of `updates` | `updateNode` takes `updates: {...}`, not `parameters: {...}` |
+| 8 | Wrong credential format | Nest by type with `{id, name}` (see above) |
+| 9 | `sourcePort: "ai_tool"` on `addConnection` | No error when saving, but the tool is missing at the agent; a model wired this way fails at runtime with `A Model sub-node must be connected and enabled`. AI connections need `sourceOutput: "ai_tool"` (or `ai_languageModel`, `ai_memory`, `ai_outputParser`, `ai_embedding`, `ai_vectorStore`, `ai_document`, `ai_textSplitter`) |
 
-**Problem**: Huge payload, slower response, token waste
-
-```javascript
-// WRONG - Returns 3-8K tokens, use sparingly
-get_node({nodeType: "nodes-base.slack", detail: "full"})
-
-// CORRECT - Returns 1-2K tokens, covers 95% of use cases
-get_node({nodeType: "nodes-base.slack"})  // detail="standard" is default
-get_node({nodeType: "nodes-base.slack", detail: "standard"})
-```
-
-**When to use detail="full"**:
-- Debugging complex configuration issues
-- Need complete property schema with all nested options
-- Exploring advanced features
-
-**Better alternatives**:
-1. `get_node({detail: "standard"})` - for operations list (default)
-2. `get_node({mode: "docs"})` - for readable documentation
-3. `get_node({mode: "search_properties", propertyQuery: "auth"})` - for specific property
-
-### Mistake 3: Not Using Validation Profiles
-
-**Problem**: Too many false positives OR missing real errors
-
-**Profiles**:
-- `minimal` - Only required fields (fast, permissive)
-- `runtime` - Values + types (recommended for pre-deployment)
-- `ai-friendly` - Reduce false positives (for AI configuration)
-- `strict` - Maximum validation (for production)
-
-```javascript
-// WRONG - Uses default profile
-validate_node({nodeType, config})
-
-// CORRECT - Explicit profile
-validate_node({nodeType, config, profile: "runtime"})
-```
-
-### Mistake 4: Ignoring Auto-Sanitization
-
-**What happens**: ALL nodes sanitized on ANY workflow update
-
-**Auto-fixes**:
-- Binary operators (equals, contains) → removes singleValue
-- Unary operators (isEmpty, isNotEmpty) → adds singleValue: true
-- IF/Switch nodes → adds missing metadata
-
-**Cannot fix**:
-- Broken connections
-- Branch count mismatches
-- Paradoxical corrupt states
-
-```javascript
-// After ANY update, auto-sanitization runs on ALL nodes
-n8n_update_partial_workflow({id, operations: [...]})
-// → Automatically fixes operator structures
-```
-
-### Mistake 5: Not Using Smart Parameters
-
-**Problem**: Complex sourceIndex calculations for multi-output nodes
-
-**Old way** (manual):
-```javascript
-// IF node connection
-{
-  type: "addConnection",
-  source: "IF",
-  target: "Handler",
-  sourceIndex: 0  // Which output? Hard to remember!
-}
-```
-
-**New way** (smart parameters):
-```javascript
-// IF node - semantic branch names
-{
-  type: "addConnection",
-  source: "IF",
-  target: "True Handler",
-  branch: "true"  // Clear and readable!
-}
-
-{
-  type: "addConnection",
-  source: "IF",
-  target: "False Handler",
-  branch: "false"
-}
-
-// Switch node - semantic case numbers
-{
-  type: "addConnection",
-  source: "Switch",
-  target: "Handler A",
-  case: 0
-}
-```
-
-### Mistake 6: Not Using intent Parameter
-
-**Problem**: Less helpful tool responses
-
-```javascript
-// WRONG - No context for response
-n8n_update_partial_workflow({
-  id: "abc",
-  operations: [{type: "addNode", node: {...}}]
-})
-
-// CORRECT - Better AI responses
-n8n_update_partial_workflow({
-  id: "abc",
-  intent: "Add error handling for API failures",
-  operations: [{type: "addNode", node: {...}}]
-})
-```
+Full WRONG/CORRECT examples: see [VALIDATION_GUIDE.md → Common Mistakes](VALIDATION_GUIDE.md).
 
 ---
 
 ## Tool Usage Patterns
 
-### Pattern 1: Node Discovery (Most Common)
+Three patterns cover most work. Worked, step-by-step examples for each live in the reference guides.
 
-**Common workflow**: 18s average between steps
-
-```javascript
-// Step 1: Search (fast!)
-const results = await search_nodes({
-  query: "slack",
-  mode: "OR",  // Default: any word matches
-  limit: 20
-});
-// → Returns: nodes-base.slack, nodes-base.slackTrigger
-
-// Step 2: Get details (~18s later, user reviewing results)
-const details = await get_node({
-  nodeType: "nodes-base.slack",
-  includeExamples: true  // Get real template configs
-});
-// → Returns: operations, properties, metadata
-```
-
-### Pattern 2: Validation Loop
-
-**Typical cycle**: 23s thinking, 58s fixing
-
-```javascript
-// Step 1: Validate
-const result = await validate_node({
-  nodeType: "nodes-base.slack",
-  config: {
-    resource: "channel",
-    operation: "create"
-  },
-  profile: "runtime"
-});
-
-// Step 2: Check errors (~23s thinking)
-if (!result.valid) {
-  console.log(result.errors);  // "Missing required field: name"
-}
-
-// Step 3: Fix config (~58s fixing)
-config.name = "general";
-
-// Step 4: Validate again
-await validate_node({...});  // Repeat until clean
-```
-
-### Pattern 3: Workflow Editing
-
-**Most used update tool**: 99.0% success rate, 56s average between edits
-
-```javascript
-// Iterative workflow building (NOT one-shot!)
-// Edit 1
-await n8n_update_partial_workflow({
-  id: "workflow-id",
-  intent: "Add webhook trigger",
-  operations: [{type: "addNode", node: {...}}]
-});
-
-// ~56s later...
-
-// Edit 2
-await n8n_update_partial_workflow({
-  id: "workflow-id",
-  intent: "Connect webhook to processor",
-  operations: [{type: "addConnection", source: "...", target: "..."}]
-});
-
-// ~56s later...
-
-// Edit 3 (validation)
-await n8n_validate_workflow({id: "workflow-id"});
-
-// Ready? Activate!
-await n8n_update_partial_workflow({
-  id: "workflow-id",
-  intent: "Activate workflow for production",
-  operations: [{type: "activateWorkflow"}]
-});
-```
+- **Pattern 1 — Node Discovery**: `search_nodes({query})` → `get_node({nodeType, includeExamples: true})`. See [SEARCH_GUIDE.md](SEARCH_GUIDE.md).
+- **Pattern 2 — Validation Loop**: `validate_node({profile: "runtime"})` → read `errors` → fix config → validate again until clean. See [VALIDATION_GUIDE.md](VALIDATION_GUIDE.md).
+- **Pattern 3 — Workflow Editing**: iterate `n8n_update_partial_workflow` (with `intent`) → `n8n_validate_workflow` → test, document, security checklist → finally `activateWorkflow`. Build iteratively, NOT one-shot. See [WORKFLOW_GUIDE.md](WORKFLOW_GUIDE.md).
 
 ---
 
@@ -416,112 +241,136 @@ See [VALIDATION_GUIDE.md](VALIDATION_GUIDE.md) for:
 ### Workflow Management
 See [WORKFLOW_GUIDE.md](WORKFLOW_GUIDE.md) for:
 - n8n_create_workflow
-- n8n_update_partial_workflow (17 operation types!)
+- n8n_update_partial_workflow (21 operation types including patchNodeField, setNodeGroups, and moveToFolder)
 - Smart parameters (branch, case)
 - AI connection types (8 types)
 - Workflow activation (activateWorkflow/deactivateWorkflow)
 - n8n_deploy_template
 - n8n_workflow_versions
+- n8n_manage_folders (folder CRUD + workflow placement)
+- n8n_manage_variables (instance variables read as $vars)
+- n8n_manage_credentials (credential CRUD + schema discovery)
+- n8n_audit_instance (security auditing)
+
+### Templates, Data Tables & Self-Help
+See [OPERATIONS_GUIDE.md](OPERATIONS_GUIDE.md) for:
+- search_templates / get_template / n8n_deploy_template examples
+- n8n_manage_datatable (full actions, filter conditions, examples)
+- tools_documentation (also with topic "ai_agents_guide"), n8n_health_check
 
 ---
 
 ## Template Usage
 
-### Search Templates
+The 2,700+ template library has three tools: `search_templates` (modes `query`/`by_nodes`/`by_task`/`by_metadata`), `get_template` (modes `structure`/`full`), and `n8n_deploy_template` (deploys to your instance with `autoFix`/`autoUpgradeVersions`, returns workflow ID + required credentials + fixes applied).
 
-```javascript
-// Search by keyword (default mode)
-search_templates({
-  query: "webhook slack",
-  limit: 20
-});
+See [OPERATIONS_GUIDE.md](OPERATIONS_GUIDE.md) for full search/get/deploy examples.
 
-// Search by node types
-search_templates({
-  searchMode: "by_nodes",
-  nodeTypes: ["n8n-nodes-base.httpRequest", "n8n-nodes-base.slack"]
-});
+---
 
-// Search by task type
-search_templates({
-  searchMode: "by_task",
-  task: "webhook_processing"
-});
+## Running Workflows
 
-// Search by metadata (complexity, setup time)
-search_templates({
-  searchMode: "by_metadata",
-  complexity: "simple",
-  maxSetupMinutes: 15
-});
-```
+`n8n_test_workflow` has one required parameter (`workflowId`) and a `method` that picks the path:
 
-### Get Template Details
+| `method` | Backend | What it does |
+|---|---|---|
+| `auto` (default) | Public API | Detects a webhook/form/chat trigger and fires it over HTTP — the workflow must be **active**. No such trigger → it reports that the workflow cannot be triggered and names the methods below. **`auto` never runs anything through n8n's MCP server.** |
+| `trigger` | Public API | Same HTTP path, requested explicitly. |
+| `prepare` | n8n's MCP server | Read-only: lists the nodes that need pinned data. |
+| `pinned` | n8n's MCP server | Runs the workflow and waits. A node named in `pinData` does not run, its pinned items take its place; every node without an entry runs for real. A run that finishes in `error`/`crashed`/`canceled` comes back as `EXECUTION_FAILED` with the `executionId`. |
+| `direct` | n8n's MCP server | Starts a run and returns once it has started; nothing is pinned, so every node runs. `message` or `data`/`headers` are forwarded to the trigger as input. |
 
-```javascript
-get_template({
-  templateId: 2947,
-  mode: "structure"  // nodes+connections only
-});
+- The last three need `N8N_MCP_ACCESS_TOKEN` (n8n 2.34+) and the workflow's "Available in MCP" setting.
+- `pinData` is keyed by node **name**, and every value is an array of items wrapped as `{"json": {...}}` — `{"Webhook": [{"json": {"id": "123"}}]}`, never a flat object. It must be non-empty.
+- `triggerNodeName` picks the trigger node to start from (defaults to the detected one; n8n requires it whenever inputs are given).
+- **Both run methods execute the workflow's nodes for real.** `direct` runs every node; `pinned` skips only the nodes named in `pinData`. A Slack, database or HTTP Request node you leave out runs with its real credentials and nothing warns you, so give every node that `prepare` lists an entry. Nodes that `prepare` does not list run for real too: Code, Data Table, Execute Command, file nodes, a called sub-workflow with everything inside it. Pin those by name as well when they write. For an AI Agent pin the agent node itself: then neither its model nor its tools run. Confirm with the user before running a workflow that writes anywhere.
+- `executionMode` applies to `direct`: `manual` (default) or `production`. It changes the execution context, not whether the run has side effects — a production run goes through the production execution path and is recorded as one. Only pass it when the user asked for one.
+- `timeoutMs` is the client deadline for the official call (5000-600000; default 30000 for `prepare`, 300000 for `pinned`/`direct`).
+- `direct` returns as soon as the run starts, so it reports success with an `executionId` regardless of how the run ends — poll `n8n_executions({action: "get", id: executionId})` for the outcome. A dispatch n8n refuses outright comes back as `OFFICIAL_MCP_ERROR`, not `EXECUTION_FAILED`.
+- A workflow whose "Available in MCP" setting is off answers `WORKFLOW_NOT_EXPOSED`; `exposeToMcp: true` turns the setting on and retries once. That is a visible, persistent change — ask the user first, and note that enabling it is itself a workflow update, so it can overwrite a concurrent UI edit.
 
-get_template({
-  templateId: 2947,
-  mode: "full"  // complete workflow JSON
-});
-```
+Successful and routed responses state `method` and `backend` (`public-api` or `official-mcp`); an envelope rejected on argument validation may carry neither.
 
-### Deploy Template Directly
+See [WORKFLOW_GUIDE.md](WORKFLOW_GUIDE.md#n8n_test_workflow-running-workflows) for runnable examples of each method.
 
-```javascript
-// Deploy template to your n8n instance
-n8n_deploy_template({
-  templateId: 2947,
-  name: "My Weather to Slack",  // Custom name (optional)
-  autoFix: true,  // Auto-fix common issues (default)
-  autoUpgradeVersions: true  // Upgrade node versions (default)
-});
-// Returns: workflow ID, required credentials, fixes applied
-```
+---
+
+## Version History
+
+`n8n_workflow_versions` reads two independent histories, selected with `source`:
+
+- `source: "local"` (default) — the snapshots n8n-mcp takes before it changes a workflow. Any n8n version, no token, ids are numbers. Blind to edits made in the n8n UI. The only source that supports `delete` and `prune`.
+- `source: "native"` — n8n's own workflow history, the same list the UI shows, including edits made by people. Needs `N8N_MCP_ACCESS_TOKEN` (n8n 2.34+; the native `diff` needs 2.36, where `get_workflow_versions_diff` shipped) and the workflow's "Available in MCP" setting; ids are opaque strings; `list` is capped at 50 with an `offset`; `delete` and `prune` are refused with `MODE_NOT_SUPPORTED_FOR_SOURCE` (n8n owns that retention). Native rollback is not pre-validated — `validateBefore` is accepted and ignored.
+
+`mode: "diff"` compares two versions (`versionId` + `toVersionId`, both from the same source and workflow). A local diff (`data.format: "n8n-mcp"`) reports added/removed/modified nodes as node **IDs**; a native diff (`data.format: "n8n"`) is n8n's own payload with field-level before/after values. Branch on `data.format` rather than assuming field names.
+
+Native modes hit the same consent gate as the routed run methods: a workflow whose "Available in MCP" setting is off answers `WORKFLOW_NOT_EXPOSED`, and re-running with `exposeToMcp: true` turns that setting on and retries once (the response then carries `exposedToMcp: true`). It is a visible, persistent change to the workflow — ask the user before passing it. `timeoutMs` (5000-600000) is the client deadline for the native call.
+
+See [WORKFLOW_GUIDE.md](WORKFLOW_GUIDE.md#n8n_workflow_versions-version-control) for every mode with runnable examples of both sources.
+
+---
+
+## Data Table Management
+
+`n8n_manage_datatable` is the MCP tool for managing data tables and rows from *outside* a workflow (table actions `createTable`/`listTables`/`getTable`/`updateTable`/`deleteTable`; row actions `getRows`/`insertRows`/`updateRows`/`upsertRows`/`deleteRows`, with filtering, pagination, and `dryRun`). Don't confuse it with the in-workflow `nodes-base.dataTable` node, which reads/writes rows *during execution* (see [n8n-node-configuration → OPERATION_PATTERNS.md](../n8n-node-configuration/OPERATION_PATTERNS.md#data-table-nodes-basedatatable)). Rule of thumb: MCP tool to set up a table once, workflow node to read/write on every execution. `deleteRows` requires a filter; use `dryRun: true` before bulk changes.
+
+**Column actions** — `addColumn`, `deleteColumn`, `renameColumn` — change an existing table's columns, which the Public API cannot do; they run through n8n's MCP server and need `N8N_MCP_ACCESS_TOKEN` (n8n 2.34+). `addColumn` takes `column: {name, type}` (name starts with a letter, letters/digits/underscores only, at most 63 chars; type is `string`, `number`, `boolean` or `date`); `deleteColumn`/`renameColumn` take the `columnId` from `getTable`, and `renameColumn` puts the new column name in `name`. They address the table by project: `projectId` is resolved automatically when exactly one project is accessible, otherwise the call returns `PROJECT_REQUIRED` and lists the candidates — pass `projectId` (from `n8n_list_catalog({kind: "projects"})`) to skip resolution. Renaming the *table* is not a column action: use `updateTable` on the Public API.
+
+**`deleteColumn` drops the column's values along with the column, and there is no undo.** That bites hardest where you'd least expect it: a column's type cannot be changed after creation, so "make this column a number" really means drop-and-re-add, which throws away everything in it. Read the values out with `getRows` first if they matter, and confirm with the user before dropping a populated column.
+
+See [OPERATIONS_GUIDE.md](OPERATIONS_GUIDE.md) for all actions, filter conditions, and examples.
+
+---
+
+## Workflow Folders
+
+`n8n_manage_folders` organizes workflows into folders (actions `create`/`list`/`get`/`rename`/`move`/`delete`; n8n 2.19+, registered free Community tier and up). `projectId` defaults to `'personal'`. Placing workflows happens in the *workflow* tools: `parentFolderId` on `n8n_create_workflow`, or the `moveToFolder` operation of `n8n_update_partial_workflow` (both n8n 2.32+; `null` = project root). Two things to internalize: a workflow's folder is **write-only** in n8n's API (verify placement via a folder's `get` counts, never by reading the workflow), and `delete` without `transferToFolderId` **archives** the folder's workflows (`transferToFolderId: "0"` moves them to the project root instead, keeping them active).
+
+See [WORKFLOW_GUIDE.md](WORKFLOW_GUIDE.md) for all actions, list filters/counts, and the delete semantics.
+
+---
+
+## Variables
+
+`n8n_manage_variables` manages the instance variables that workflows read as `{{ $vars.KEY }}` (actions `list`/`get`/`create`/`update`/`delete`). Variables need an n8n **license that includes Variables** (not the free Community edition, and not every paid plan); without it every action returns 403, and operators can hide the tool with `DISABLE_ENTERPRISE_TOOLS=true`. A variable is global (default) or scoped to one project; keys are unique per scope, so the same key can exist globally and in a project. A project variable is visible only to workflows in that project. Three things to internalize: workflows can only **read** variables (no node can change them), values are visible to everyone in their scope (secrets belong in credentials), and `update` with `value: ""` is ignored — pass `clearValue: true` to empty a value.
+
+See [WORKFLOW_GUIDE.md](WORKFLOW_GUIDE.md) for all actions, scopes and error codes.
+
+---
+
+## Credential Management
+
+`n8n_manage_credentials` is the unified credential tool: actions `list`, `get`, `create`, `update`, `delete`, `getSchema`. It never returns secrets — `get`/`create`/`update` strip the `data` field. Use `getSchema` before `create` to discover required fields. The optional `includeUsage: true` flag (on `list`/`get`) reverse-scans workflows and attaches `usedIn: [{id, name, active}]` + `usageCount` — use it before deleting or rotating a credential to see what breaks (it triggers a full client-side scan, caps at 5000 workflows, excludes archived, and degrades to a `usageScanError` field on failure).
+
+See [WORKFLOW_GUIDE.md](WORKFLOW_GUIDE.md) for all actions, the includeUsage shape, security notes, and the safe delete/rotate workflow.
+
+---
+
+## Agents
+
+The three tools in this section exist only for n8n's instance-level MCP server (a separate endpoint from the Public API). `n8n_manage_agents` and `n8n_explore_node_resources` need `N8N_MCP_ACCESS_TOKEN`; `n8n_list_catalog` works without it and uses the token only for its team-project fallback. Other tools route individual operations through the same server — `n8n_test_workflow` `prepare`/`pinned`/`direct`, `n8n_workflow_versions` `source: "native"`, the `n8n_manage_datatable` column actions — as described in their own sections; see "Tool Availability" below.
+
+- `n8n_manage_agents` — create, configure, validate, run and publish persisted n8n Agents (a standalone assistant artifact: model, instructions, tools, skills, tasks, memory, channels — not the AI Agent workflow node). Actions: `reference`, `search`, `get`, `create`, `mutate`, `validate`, `call`, `publish`, `unpublish`, `revert`, `versions`, `delete`, `discover_assets`, `verify_mcp_server`, `update_integration`. Start with `action: "reference"`, then `discover_assets` → `create` → `mutate` (one resource at a time, always the latest hash — n8n returns it as `configHash` and expects it back as `args.baseConfigHash`; a stale one comes back as `STALE_CONFIG`) → `validate`. `publish` only on explicit request; `call` runs the agent with real credentials and tools and may return `approvals[]` for the human to decide. `timeoutMs` is a top-level parameter (default 30000, 180000 for `call`), not part of `args`. Needs n8n **2.34+** with the agents module; on 2.36.x the agents runtime rejects `azureOpenAiApi`/`aws` credentials. Envelope error codes: `NOT_CONFIGURED`, `INVALID_ARGS`, `STALE_CONFIG`, `AGENT_NOT_RUNNABLE`, `AGENT_TOOL_ERROR` (a custom tool that failed to compile, or an unknown `agentId`), plus the shared `OFFICIAL_MCP_*` family (`AUTH_FAILED`, `NOT_ENABLED`, `RATE_LIMITED`, `TOOL_UNAVAILABLE`, `URL_REJECTED`, `TIMEOUT`, `TRANSPORT_ERROR`, `ERROR`). See **n8n-agents** skill's "Persisted n8n Agents" section for the full workflow.
+- `n8n_explore_node_resources` — resolve the real values behind a node's `loadOptions` dropdown or resource-locator `listSearch` (Slack channels, Google Sheets tabs, model lists) using a live credential, instead of guessing an ID. Use it when `get_node` (`standard` detail) shows `dynamicOptions: {methodName, methodType, dependsOn}` on a property. **Six parameters are required and none of them are inferred:** `nodeType` (LONG form), `version` (the node `typeVersion` the method belongs to), `methodName` and `methodType` copied verbatim from `dynamicOptions`, and `credentialType` plus a `credentialId` of that type from `n8n_manage_credentials({action: "list"})`. Whatever the method `dependsOn` goes in `currentNodeParameters`, resource-locator values keeping their `{__rl: true, mode: "id", value: "…"}` shape. Each result's `value` is what belongs in the workflow parameter; `name` is display text only.
+- `n8n_list_catalog` — list instance-level `projects` (personal project marked, gives `projectId` for `n8n_manage_agents`/`n8n_manage_datatable`) or `tags`. Works without the token via the Public API; with it configured, falls back to the official MCP server for team projects when the Public API's licence gate refuses (`teamProjectsEnabled` reports which).
+
+---
+
+## Security & Audit
+
+`n8n_audit_instance` combines n8n's built-in audit (categories `credentials`/`database`/`nodes`/`instance`/`filesystem`) with a custom deep scan (`hardcoded_secrets`, `unauthenticated_webhooks`, `error_handling`, `data_retention`). All parameters optional: `categories`, `includeCustomScan` (default `true`), `customChecks`, `daysAbandonedWorkflow`. Detected secrets are masked (first 6 + last 4 chars). Output is an actionable markdown report — summary table, findings by workflow, and a Remediation Playbook split into auto-fixable / requires-review / requires-user-action.
+
+See [WORKFLOW_GUIDE.md](WORKFLOW_GUIDE.md) for the two scanning approaches, examples, and remediation types in full.
 
 ---
 
 ## Self-Help Tools
 
-### Get Tool Documentation
+- `tools_documentation()` — overview of all tools (from n8n-mcp 2.97.0 it opens with the native-first node-selection steps); `tools_documentation({topic, depth: "full"})` for a specific tool. `expression_helpers` (2.97.0+) lists the helper methods for `{{ }}` (`.pluck()`, `.sum()`, `.unique()`, `.diffTo()`, `$ifEmpty()`): check it before writing a Code node for a one-line transformation. Code node guides via topics `javascript_code_node_guide` / `python_code_node_guide`.
+- **AI agent guide** — `tools_documentation({topic: "ai_agents_guide", depth: "full"})` (no standalone tool); returns architecture, connections, tools, validation, best practices.
+- `n8n_health_check()` — quick check; `n8n_health_check({mode: "diagnostic"})` returns status, env vars, tool status, API connectivity. Both modes also return an **`officialMcp`** block — `{configured, endpoint, reachable, toolCount, agentTools}` — the preflight for everything gated on `N8N_MCP_ACCESS_TOKEN`: the agent tools, `n8n_test_workflow`'s routed methods, native version history, the data-table column actions. Read it once before reaching for any of them, rather than discovering the gap through a `NOT_CONFIGURED` envelope mid-task.
 
-```javascript
-// Overview of all tools
-tools_documentation()
-
-// Specific tool details
-tools_documentation({
-  topic: "search_nodes",
-  depth: "full"
-})
-
-// Code node guides
-tools_documentation({topic: "javascript_code_node_guide", depth: "full"})
-tools_documentation({topic: "python_code_node_guide", depth: "full"})
-```
-
-### AI Agent Guide
-
-```javascript
-// Comprehensive AI workflow guide
-ai_agents_guide()
-// Returns: Architecture, connections, tools, validation, best practices
-```
-
-### Health Check
-
-```javascript
-// Quick health check
-n8n_health_check()
-
-// Detailed diagnostics
-n8n_health_check({mode: "diagnostic"})
-// → Returns: status, env vars, tool status, API connectivity
-```
+See [OPERATIONS_GUIDE.md](OPERATIONS_GUIDE.md) for examples.
 
 ---
 
@@ -531,18 +380,32 @@ n8n_health_check({mode: "diagnostic"})
 - search_nodes, get_node
 - validate_node, validate_workflow
 - search_templates, get_template
-- tools_documentation, ai_agents_guide
+- tools_documentation (includes the ai_agents_guide and, from 2.97.0, expression_helpers topics)
 
 **Requires n8n API** (N8N_API_URL + N8N_API_KEY):
 - n8n_create_workflow
-- n8n_update_partial_workflow
+- n8n_update_partial_workflow, n8n_update_full_workflow
 - n8n_validate_workflow (by ID)
-- n8n_list_workflows, n8n_get_workflow
+- n8n_list_workflows, n8n_get_workflow, n8n_delete_workflow
 - n8n_test_workflow
 - n8n_executions
+- n8n_evaluations (reads: n8n 2.30+ with an API key created on 2.30+; run/cancel: n8n 2.32+ with a key created on 2.32+ — older keys lack the testRun scopes)
 - n8n_deploy_template
 - n8n_workflow_versions
 - n8n_autofix_workflow
+- n8n_manage_datatable
+- n8n_manage_folders (folder CRUD: n8n 2.19+, registered Community tier and up; workflow placement via parentFolderId/moveToFolder: n8n 2.32+)
+- n8n_manage_variables (an n8n license that includes Variables; API key with variable:* scopes)
+- n8n_manage_credentials
+- n8n_audit_instance
+- n8n_list_catalog (works without the token; needs it only for the team-project fallback)
+
+**Requires `N8N_MCP_ACCESS_TOKEN`** (a separate token from n8n Settings → Instance-level MCP, in addition to the Public API credentials above):
+- n8n_manage_agents
+- n8n_explore_node_resources
+- n8n_test_workflow with `method: "prepare"`/`"pinned"`/`"direct"` (also needs the workflow's "Available in MCP" setting)
+- n8n_workflow_versions with `source: "native"` (also needs the workflow's "Available in MCP" setting)
+- n8n_manage_datatable with `addColumn`/`deleteColumn`/`renameColumn`
 
 If API tools unavailable, use templates and validation-only workflows.
 
@@ -550,55 +413,8 @@ If API tools unavailable, use templates and validation-only workflows.
 
 ## Unified Tool Reference
 
-### get_node (Unified Node Information)
-
-**Detail Levels** (mode="info", default):
-- `minimal` (~200 tokens) - Basic metadata only
-- `standard` (~1-2K tokens) - Essential properties + operations (RECOMMENDED)
-- `full` (~3-8K tokens) - Complete schema (use sparingly)
-
-**Operation Modes**:
-- `info` (default) - Node schema with detail level
-- `docs` - Readable markdown documentation
-- `search_properties` - Find specific properties (use with propertyQuery)
-- `versions` - List all versions with breaking changes
-- `compare` - Compare two versions
-- `breaking` - Show only breaking changes
-- `migrations` - Show auto-migratable changes
-
-```javascript
-// Standard (recommended)
-get_node({nodeType: "nodes-base.httpRequest"})
-
-// Get documentation
-get_node({nodeType: "nodes-base.webhook", mode: "docs"})
-
-// Search for properties
-get_node({nodeType: "nodes-base.httpRequest", mode: "search_properties", propertyQuery: "auth"})
-
-// Check versions
-get_node({nodeType: "nodes-base.executeWorkflow", mode: "versions"})
-```
-
-### validate_node (Unified Validation)
-
-**Modes**:
-- `full` (default) - Comprehensive validation with errors/warnings/suggestions
-- `minimal` - Quick required fields check only
-
-**Profiles** (for mode="full"):
-- `minimal` - Very lenient
-- `runtime` - Standard (default, recommended)
-- `ai-friendly` - Balanced for AI workflows
-- `strict` - Most thorough (production)
-
-```javascript
-// Full validation with runtime profile
-validate_node({nodeType: "nodes-base.slack", config: {...}, profile: "runtime"})
-
-// Quick required fields check
-validate_node({nodeType: "nodes-base.webhook", config: {}, mode: "minimal"})
-```
+- **`get_node`** — detail levels (`minimal` ~200 tok / `standard` ~1-2K, RECOMMENDED / `full` ~3-8K, sparingly) and modes (`info` default, `docs`, `search_properties` + `propertyQuery`, `versions`, `compare`, `breaking`, `migrations`). Deep dive in [SEARCH_GUIDE.md](SEARCH_GUIDE.md).
+- **`validate_node`** — modes `full` (default, errors/warnings/suggestions) and `minimal` (required-fields check); profiles `minimal`/`runtime` (recommended; the tool's default is `ai-friendly`, so pass `profile` explicitly)/`ai-friendly`/`strict`. Deep dive in [VALIDATION_GUIDE.md](VALIDATION_GUIDE.md).
 
 ---
 
@@ -612,6 +428,10 @@ validate_node({nodeType: "nodes-base.webhook", config: {}, mode: "minimal"})
 | validate_node (minimal) | <50ms | Small |
 | validate_node (full) | <100ms | Medium |
 | validate_workflow | 100-500ms | Medium |
+| n8n_manage_folders | 100-500ms | Small |
+| n8n_manage_variables | 100-500ms | Small |
+| n8n_manage_credentials | 50-500ms | Small-Medium |
+| n8n_audit_instance | 500-5000ms | Large |
 | n8n_create_workflow | 100-500ms | Medium |
 | n8n_update_partial_workflow | 50-200ms | Small |
 | n8n_deploy_template | 200-500ms | Medium |
@@ -621,24 +441,28 @@ validate_node({nodeType: "nodes-base.webhook", config: {}, mode: "minimal"})
 ## Best Practices
 
 ### Do
+- For simple workflows (<=5 nodes), use MCP tools directly — don't over-engineer the investigation
+- Use `patchNodeField` for surgical edits to Code node content instead of replacing the entire node
 - Use `get_node({detail: "standard"})` for most use cases
 - Specify validation profile explicitly (`profile: "runtime"`)
 - Use smart parameters (`branch`, `case`) for clarity
 - Include `intent` parameter in workflow updates
 - Follow search → get_node → validate workflow
-- Iterate workflows (avg 56s between edits)
+- Iterate workflows
 - Validate after every significant change
 - Use `includeExamples: true` for real configs
-- Use `n8n_deploy_template` for quick starts
+- Check templates first (`search_templates`), then use `n8n_deploy_template` for quick starts
+- Work on a copy of active or production workflows
+- Test, document and go through the security checklist before `activateWorkflow`
 
 ### Don't
 - Use `detail: "full"` unless necessary (wastes tokens)
 - Forget nodeType prefix (`nodes-base.*`)
 - Skip validation profiles
 - Try to build workflows in one shot (iterate!)
-- Ignore auto-sanitization behavior
+- Rely on auto-sanitization on create or for untouched nodes
 - Use full prefix (`n8n-nodes-base.*`) with search/validate tools
-- Forget to activate workflows after building
+- Forget to activate finished workflows, or activate them before test, documentation and security checklist
 
 ---
 
@@ -647,26 +471,35 @@ validate_node({nodeType: "nodes-base.webhook", config: {}, mode: "minimal"})
 **Most Important**:
 1. Use **get_node** with `detail: "standard"` (default) - covers 95% of use cases
 2. nodeType formats differ: `nodes-base.*` (search/validate) vs `n8n-nodes-base.*` (workflows)
-3. Specify **validation profiles** (`runtime` recommended)
+3. Specify **validation profiles** (`runtime` recommended; `validate_node` defaults to `ai-friendly`)
 4. Use **smart parameters** (`branch="true"`, `case=0`)
 5. Include **intent parameter** in workflow updates
-6. **Auto-sanitization** runs on ALL nodes during updates
-7. Workflows can be **activated via API** (`activateWorkflow` operation)
-8. Workflows are built **iteratively** (56s avg between edits)
+6. **Auto-sanitization** runs only on nodes touched by `n8n_update_partial_workflow`, not on create
+7. Workflows can be **activated via API** (`activateWorkflow` operation); sub-workflows and the error workflow first
+8. Workflows are built **iteratively**
+9. **Data tables** managed with `n8n_manage_datatable` (CRUD + filtering)
+10. **Folders** managed with `n8n_manage_folders`; workflow placement is write-only (verify via folder counts, not the workflow)
+11. **Variables** managed with `n8n_manage_variables` (needs a license that includes Variables); workflows read them as `{{ $vars.KEY }}` and cannot change them
+12. **Credentials** managed with `n8n_manage_credentials` (CRUD + schema discovery)
+13. **Security audits** via `n8n_audit_instance` (built-in + custom deep scan)
+14. **AI agent guide** available via `tools_documentation({topic: "ai_agents_guide", depth: "full"})`
 
 **Common Workflow**:
-1. search_nodes → find node
-2. get_node → understand config
-3. validate_node → check config
-4. n8n_create_workflow → build
-5. n8n_validate_workflow → verify
-6. n8n_update_partial_workflow → iterate
-7. activateWorkflow → go live!
+1. search_templates → check whether a template fits
+2. search_nodes → find node
+3. get_node → understand config
+4. validate_node → check config
+5. n8n_create_workflow → build
+6. n8n_validate_workflow → verify
+7. n8n_update_partial_workflow → iterate
+8. Test, document, security checklist
+9. activateWorkflow → go live
 
 For details, see:
 - [SEARCH_GUIDE.md](SEARCH_GUIDE.md) - Node discovery
-- [VALIDATION_GUIDE.md](VALIDATION_GUIDE.md) - Configuration validation
+- [VALIDATION_GUIDE.md](VALIDATION_GUIDE.md) - Configuration validation + common mistakes
 - [WORKFLOW_GUIDE.md](WORKFLOW_GUIDE.md) - Workflow management
+- [OPERATIONS_GUIDE.md](OPERATIONS_GUIDE.md) - Templates, data tables, self-help tools
 
 ---
 

@@ -10,15 +10,18 @@ Diese Vorlage für das AI Automation Bootcamp nutzt und bündelt Arbeit von Romu
 - In dieser **Web-Variante** über einen **HTTP-MCP-Endpoint** angebunden (via `.mcp.json`); der Server selbst ist nicht in diesem Repo enthalten.
 
 ## Gebündelte n8n-Skills (vendored)
-Die folgenden Skills unter `.claude/skills/` stammen **unverändert** aus dem Projekt
-[`czlonkowski/n8n-skills`](https://github.com/czlonkowski/n8n-skills) und stehen unter MIT-Lizenz:
+Die folgenden Skills unter `.claude/skills/` stammen aus dem Projekt
+[`czlonkowski/n8n-skills`](https://github.com/czlonkowski/n8n-skills), Fassung 1.39.0, und stehen unter MIT-Lizenz:
 
-`n8n-code-javascript`, `n8n-code-python`, `n8n-expression-syntax`,
-`n8n-mcp-tools-expert`, `n8n-node-configuration`, `n8n-validation-expert`,
-`n8n-workflow-patterns`
+`n8n-agents`, `n8n-binary-and-data`, `n8n-code-javascript`, `n8n-code-python`,
+`n8n-code-tool`, `n8n-error-handling`, `n8n-expression-syntax`, `n8n-mcp-tools-expert`,
+`n8n-node-configuration`, `n8n-subworkflows`, `n8n-validation-expert`, `n8n-workflow-patterns`
 
-**Update:** Diese Skills sind ein Snapshot. Aktuelle Version bei Bedarf aus
-`czlonkowski/n8n-skills` (`skills/*`) nachziehen.
+**Angepasst (Dezember 2026):** Beispiele und Aussagen sind gegen n8n 2.50 und n8n-mcp 2.105 geprüft und,
+wo nötig, berichtigt. Die Beschreibungen sind gekürzt, dazu kommen kurze Abschnitte zu typischen Stolperstellen.
+
+**Update:** Diese Skills sind ein Snapshot. Wer eine neuere Version aus `czlonkowski/n8n-skills` (`skills/*`)
+nachzieht, überschreibt diese Anpassungen.
 
 ```
 MIT License

@@ -12,8 +12,7 @@ Expert guidance for interpreting and fixing n8n validation errors.
 
 Validation errors are common:
 
-- Validation often requires iteration (79% lead to feedback loops)
-- **7,841 validate → fix cycles** (avg 23s thinking + 58s fixing)
+- Validation often requires iteration
 - **2-3 iterations** average to achieve valid configuration
 
 **Key insight**: Validation is an iterative process, not a one-shot fix!
@@ -30,31 +29,30 @@ Validation errors are common:
 2. **The Validation Loop**
    - Configure → Validate → Read errors → Fix → Validate again
    - Average 2-3 iterations to success
-   - 23 seconds thinking + 58 seconds fixing per cycle
 
-3. **Validation Profiles**
-   - `minimal` - Quick checks, most permissive
-   - `runtime` - Recommended for most use cases
-   - `ai-friendly` - Reduces false positives for AI workflows
-   - `strict` - Maximum safety, many warnings
+3. **Validation Profiles** (cumulative — each adds to the one below)
+   - `minimal` - Errors only; quick structural checks
+   - `runtime` - Errors + security/deprecation warnings; recommended default
+   - `ai-friendly` - Adds best-practice advisories (error-handling, rate-limit, outdated-typeVersion)
+   - `strict` - Adds leftover-property checks; maximum lint
 
 4. **Auto-Sanitization System**
-   - Automatically fixes operator structure issues
-   - Runs on every workflow save
+   - Completes operator structures automatically
+   - Runs only on nodes touched by `n8n_update_partial_workflow`, not on create
    - Fixes binary/unary operator problems
    - Adds IF/Switch metadata
 
 5. **False Positives**
-   - Not all warnings need fixing
-   - 40% of warnings are acceptable in context
-   - Use `ai-friendly` profile to reduce by 60%
-   - Document accepted warnings
+   - The classic false positives were fixed at the source (n8n-mcp ≥ 2.63.0); the few known exceptions are listed in FALSE_POSITIVES.md
+   - Remaining warnings are best-practice advisories (`ai-friendly` / `strict`) or security/deprecation notices (every profile)
+   - Not every advisory needs fixing — weigh it against your use case
+   - Document accepted advisories
 
 ## File Structure
 
 ```
 n8n-validation-expert/
-├── SKILL.md (690 lines)
+├── SKILL.md
 │   Core validation concepts and workflow
 │   - Validation philosophy
 │   - Error severity levels
@@ -66,33 +64,39 @@ n8n-validation-expert/
 │   - Recovery strategies
 │   - Best practices
 │
-├── ERROR_CATALOG.md (865 lines)
+├── ERROR_CATALOG.md
 │   Complete error reference with examples
 │   - 9 error types with real examples
-│   - missing_required (45% of errors)
-│   - invalid_value (28%)
-│   - type_mismatch (12%)
-│   - invalid_expression (8%)
-│   - invalid_reference (5%)
-│   - operator_structure (2%, auto-fixed)
+│   - missing_required
+│   - invalid_value
+│   - type_mismatch
+│   - invalid_expression
+│   - invalid_reference
+│   - operator_structure (auto-fixed on touched nodes only)
 │   - Recovery patterns
-│   - Summary with frequencies
+│   - Summary
 │
-├── FALSE_POSITIVES.md (669 lines)
+├── FALSE_POSITIVES.md
 │   When warnings are acceptable
-│   - Philosophy of warning acceptance
-│   - 6 common false positive types
+│   - Philosophy of advisory acceptance
+│   - 6 common context-dependent advisories
 │   - When acceptable vs when to fix
 │   - Validation profile strategies
 │   - Decision framework
 │   - Documentation template
-│   - Known n8n issues (#304, #306, #338)
+│   - Known false positives and blind spots
+│   - What the validator no longer flags (≥ 2.63.0)
+│
+├── REVIEW_CHECKLIST.md
+│   Audit for reviewing an existing workflow
+│   - MUST FIX / SHOULD FIX / NICE TO HAVE
+│   - Reporting findings
 │
 └── README.md (this file)
     Skill metadata and statistics
 ```
 
-**Total**: ~2,224 lines across 4 files
+**Total**: 5 files
 
 ## Common Error Types
 
@@ -103,23 +107,23 @@ n8n-validation-expert/
 | type_mismatch | Medium | ❌ | Error |
 | invalid_expression | Medium | ❌ | Error |
 | invalid_reference | Low | ❌ | Error |
-| operator_structure | Low | ✅ | Warning |
+| operator_structure | Low | ✅ (only on nodes touched by `n8n_update_partial_workflow`) | Not flagged (≥ 2.63.0) |
 
 ## Key Insights
 
 ### 1. Validation is Iterative
 Don't expect to get it right on the first try. Multiple validation cycles (typically 2-3) are normal and expected!
 
-### 2. False Positives Exist
-Many validation warnings are acceptable in production workflows. This skill helps you recognize which ones to address vs. which to ignore.
+### 2. Advisories vs. Errors
+The classic false positives are fixed at the source (n8n-mcp ≥ 2.63.0). Warnings you now see are either security/deprecation notices (act on them) or best-practice advisories (weigh per-case). This skill helps you tell them apart.
 
 ### 3. Auto-Sanitization Works
-Certain error types (like operator structure issues) are automatically fixed by n8n. Don't waste time manually fixing these!
+Operator structures (binary/unary `singleValue`, IF/Switch metadata) are completed on nodes that `n8n_update_partial_workflow` touches, not on create and not on other nodes. Validation no longer errors on the raw shape, so write the canonical form yourself.
 
 ### 4. Profile Matters
-- `ai-friendly` reduces false positives by 60%
-- `runtime` is the sweet spot for most use cases
-- `strict` has value pre-production but is noisy
+- Profiles are cumulative: `minimal` ⊂ `runtime` ⊂ `ai-friendly` ⊂ `strict`
+- `runtime` is the everyday default (errors + security/deprecation)
+- `ai-friendly` / `strict` add best-practice advisories for pre-deploy review
 
 ### 5. Error Messages Help
 Validation errors include fix guidance - read them carefully!
@@ -131,20 +135,23 @@ Validation errors include fix guidance - read them carefully!
 ```javascript
 // Iteration 1
 let config = {
-  resource: "channel",
-  operation: "create"
+  resource: "message",
+  operation: "post",
+  channelId: {__rl: true, mode: "name", value: "#general"},
+  messageType: "text",
+  text: "Hello!"
 };
 
-const result1 = validate_node_operation({
+const result1 = validate_node({
   nodeType: "nodes-base.slack",
   config,
   profile: "runtime"
 });
-// → Error: Missing "name"
+// → Error: Required property 'Send Message To' cannot be empty (property: select)
 
 // Iteration 2
-config.name = "general";
-const result2 = validate_node_operation({...});
+config.select = "channel";
+const result2 = validate_node({...});
 // → Valid! ✅
 ```
 
@@ -152,7 +159,7 @@ const result2 = validate_node_operation({...});
 
 ```javascript
 // Run validation
-const result = validate_node_operation({
+const result = validate_node({
   nodeType: "nodes-base.slack",
   config,
   profile: "runtime"
@@ -229,11 +236,11 @@ if (preview.fixCount > 0) {
 
 ## Testing
 
-**Evaluations**: 4 test scenarios
+**Evaluations**: 4 test scenarios (in the upstream repository, not part of this folder)
 
 1. **eval-001-missing-required-field.json**
    - Tests error interpretation
-   - Guides to get_node_essentials
+   - Guides to get_node
    - References ERROR_CATALOG.md
 
 2. **eval-002-false-positive.json**
@@ -265,15 +272,14 @@ if (preview.fixCount > 0) {
 - Systematic error resolution
 - Understanding of iteration process
 - Recognition of false positives
-- Trust in auto-sanitization
+- Knowing where auto-sanitization applies and where it does not
 - Context-aware warning handling
-- 94% success within 3 iterations
 
 ## Related Documentation
 
 - **n8n-mcp MCP Server**: Provides validation tools
-- **n8n Validation API**: validate_node_operation, validate_workflow, n8n_autofix_workflow
-- **n8n Issues**: #304 (IF metadata), #306 (Switch branches), #338 (credentials)
+- **n8n Validation API**: validate_node, validate_workflow, n8n_autofix_workflow
+- **Validator overhaul (n8n-mcp 2.63.0)**: fixed the false-positive classes this guide used to warn about
 
 ## Version History
 
@@ -285,6 +291,6 @@ if (preview.fixCount > 0) {
 
 ## Author
 
-Conceived by Romuald Członkowski - [www.aiadvisors.pl/en](https://www.aiadvisors.pl/en)
+Conceived by Romuald Członkowski - [aiadvisors.pl/en](https://aiadvisors.pl/en)
 
 Part of the n8n-skills meta-skill collection.

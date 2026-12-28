@@ -18,7 +18,7 @@ Teaches how to write effective JavaScript in n8n Code nodes, avoid common errors
 - "code node javascript"
 - "$input syntax"
 - "$json syntax"
-- "$helpers.httpRequest"
+- "this.helpers.httpRequest" / "$helpers.httpRequest"
 - "DateTime luxon"
 - "code node error"
 - "webhook data code"
@@ -38,8 +38,8 @@ Teaches how to write effective JavaScript in n8n Code nodes, avoid common errors
 
 ### Quick Start
 - Mode selection (All Items vs Each Item)
-- Data access patterns ($input.all(), $input.first(), $input.item)
-- Correct return format: `[{json: {...}}]`
+- Data access patterns ($input.all() and $input.first() in All Items mode, $input.item in Each Item mode)
+- Correct return format: `[{json: {...}}]` (All Items), `{json: {...}}` (Each Item)
 - Webhook data structure (.body nesting)
 - Built-in functions overview
 
@@ -63,20 +63,22 @@ Teaches how to write effective JavaScript in n8n Code nodes, avoid common errors
 10. String Aggregation & Reporting
 
 ### Error Prevention
-Top 5 errors to avoid:
-1. **Empty code / missing return** (38% of failures)
+Top 7 errors to avoid:
+1. **Empty code / missing return**
 2. **Expression syntax confusion** (using `{{}}` in code)
-3. **Incorrect return format** (missing array wrapper or json property)
+3. **Incorrect return format** (a primitive, or an array in Each Item mode)
 4. **Unmatched brackets** (string escaping issues)
 5. **Missing null checks** (crashes on undefined)
+6. **Auth helpers blocked** (`httpRequestWithAuthentication` throws `UnsupportedFunctionError`)
+7. **`$env` blocked** (the default since n8n 2.0)
 
 ### Built-in Functions
-- **$helpers.httpRequest()** - Make HTTP requests
+- **this.helpers.httpRequest()** - Make HTTP requests (the bare `$helpers` global is undefined in the task-runner sandbox; prefer the HTTP Request node for anything beyond a trivial unauthenticated GET)
 - **DateTime (Luxon)** - Advanced date/time operations
 - **$jmespath()** - Query JSON structures
 - **$getWorkflowStaticData()** - Persistent storage
 - Standard JavaScript globals (Math, JSON, console)
-- Available Node.js modules (crypto, Buffer, URL)
+- `Buffer` is global; `require('crypto')` only if allowlisted; `URL`, `URLSearchParams` and `fetch` are undefined
 
 ---
 
@@ -84,7 +86,7 @@ Top 5 errors to avoid:
 
 ```
 n8n-code-javascript/
-├── SKILL.md (500 lines)
+├── SKILL.md
 │   Overview, quick start, mode selection, best practices
 │   - Mode selection guide (All Items vs Each Item)
 │   - Data access patterns overview
@@ -93,17 +95,17 @@ n8n-code-javascript/
 │   - Error prevention overview
 │   - Quick reference checklist
 │
-├── DATA_ACCESS.md (400 lines)
+├── DATA_ACCESS.md
 │   Complete data access patterns
-│   - $input.all() - Most common (26% usage)
-│   - $input.first() - Very common (25% usage)
-│   - $input.item - Each Item mode (19% usage)
+│   - $input.all() - Most common
+│   - $input.first() - Very common
+│   - $input.item - Each Item mode
 │   - $node - Reference other nodes
 │   - Webhook data structure (.body nesting)
 │   - Choosing the right pattern
 │   - Common mistakes to avoid
 │
-├── COMMON_PATTERNS.md (600 lines)
+├── COMMON_PATTERNS.md
 │   10 production-tested patterns
 │   - Pattern 1: Multi-source Aggregation
 │   - Pattern 2: Regex Filtering
@@ -117,20 +119,22 @@ n8n-code-javascript/
 │   - Pattern 10: String Aggregation
 │   - Pattern selection guide
 │
-├── ERROR_PATTERNS.md (450 lines)
-│   Top 5 errors with solutions
-│   - Error #1: Empty Code / Missing Return (38%)
-│   - Error #2: Expression Syntax Confusion (8%)
-│   - Error #3: Incorrect Return Wrapper (5%)
-│   - Error #4: Unmatched Brackets (6%)
+├── ERROR_PATTERNS.md
+│   Top 7 errors with solutions
+│   - Error #1: Empty Code / Missing Return
+│   - Error #2: Expression Syntax Confusion
+│   - Error #3: Incorrect Return Wrapper
+│   - Error #4: Unmatched Brackets
 │   - Error #5: Missing Null Checks
+│   - Error #6: UnsupportedFunctionError (Auth Helpers Blocked)
+│   - Error #7: $env Blocked
 │   - Error prevention checklist
 │   - Quick error reference
 │   - Debugging tips
 │
-├── BUILTIN_FUNCTIONS.md (450 lines)
+├── BUILTIN_FUNCTIONS.md
 │   Complete built-in function reference
-│   - $helpers.httpRequest() API reference
+│   - this.helpers.httpRequest() API reference
 │   - DateTime (Luxon) complete guide
 │   - $jmespath() JSON querying
 │   - $getWorkflowStaticData() persistent storage
@@ -142,25 +146,25 @@ n8n-code-javascript/
     Skill metadata and overview
 ```
 
-**Total**: ~2,400 lines across 6 files
+**Total**: 6 files
 
 ---
 
 ## Coverage
 
 ### Mode Selection
-- **Run Once for All Items** - Recommended for 95% of use cases
+- **Run Once for All Items** - Recommended for most use cases
 - **Run Once for Each Item** - Specialized cases only
 - Decision guide and performance implications
 
 ### Data Access
-- Most common patterns with usage statistics
+- Most common patterns
 - Webhook data structure (critical .body gotcha)
 - Safe access patterns with null checks
 - When to use which pattern
 
 ### Error Prevention
-- Top 5 errors covering 62%+ of all failures
+- Top 7 errors
 - Clear wrong vs right examples
 - Error prevention checklist
 - Debugging tips and console.log usage
@@ -172,7 +176,7 @@ n8n-code-javascript/
 - Pattern selection guide
 
 ### Built-in Functions
-- Complete $helpers.httpRequest() reference
+- Complete this.helpers.httpRequest() reference
 - DateTime/Luxon operations (formatting, parsing, arithmetic)
 - $jmespath() for JSON queries
 - Persistent storage with $getWorkflowStaticData()
@@ -183,7 +187,7 @@ n8n-code-javascript/
 ## Critical Gotchas Highlighted
 
 ### #1: Webhook Data Structure
-**MOST COMMON MISTAKE**: Webhook data is under `.body`
+**Common mistake**: the webhook payload is under `.body` (query parameters are under `.query`)
 
 ```javascript
 // ❌ WRONG
@@ -194,14 +198,14 @@ const name = $json.body.name;
 ```
 
 ### #2: Return Format
-**CRITICAL**: Must return array with json property
+**All Items mode: `[{json: {...}}]`. Each Item mode: one object `{json: {...}}`**; an array fails there. A bare object auto-wraps in both modes. A primitive (string/number) fails; `null` does not fail but outputs no item. An `onError` setting does not catch a wrong shape: the input items leave unchanged on the success output.
 
 ```javascript
-// ❌ WRONG
-return {json: {result: 'success'}};
-
-// ✅ CORRECT
+// ✅ CANONICAL in All Items mode (fails in Each Item mode)
 return [{json: {result: 'success'}}];
+
+// ✅ CANONICAL in Each Item mode (runs in All Items mode too, but prefer the array form there)
+return {json: {result: 'success'}};
 ```
 
 ### #3: Expression Syntax
@@ -226,8 +230,8 @@ const value = $json.field;
 
 ### n8n MCP Tools Expert
 - Find Code node: `search_nodes({query: "code"})`
-- Get configuration: `get_node_essentials("nodes-base.code")`
-- Validate code: `validate_node_operation()`
+- Get configuration: `get_node({nodeType: "nodes-base.code"})`
+- Validate code: `validate_node({nodeType: "nodes-base.code", config: {...}, profile: "runtime"})`
 
 ### n8n Node Configuration
 - Mode selection (All Items vs Each Item)
@@ -248,40 +252,11 @@ const value = $json.field;
 
 ## When to Use Code Node
 
-**Use Code node when:**
-- ✅ Complex transformations requiring multiple steps
-- ✅ Custom calculations or business logic
-- ✅ Recursive operations
-- ✅ API response parsing with complex structure
-- ✅ Multi-step conditionals
-- ✅ Data aggregation across items
-
-**Consider other nodes when:**
-- ❌ Simple field mapping → Use **Set** node
-- ❌ Basic filtering → Use **Filter** node
-- ❌ Simple conditionals → Use **IF** or **Switch** node
-- ❌ HTTP requests only → Use **HTTP Request** node
-
-**Code node excels at**: Complex logic that would require chaining many simple nodes
-
----
-
-## Success Metrics
-
-**Before this skill**:
-- Users confused by mode selection
-- Frequent return format errors
-- Expression syntax mistakes
-- Webhook data access failures
-- Missing null check crashes
-
-**After this skill**:
-- Clear mode selection guidance
-- Understanding of return format
-- JavaScript vs expression distinction
-- Correct webhook data access
-- Safe null-handling patterns
-- Production-ready code patterns
+Code is the last rung: the service's own node, then a native node for the job, then a short expression inside it, then Code.
+Code is right only for a closed list: loops or recursion no node expresses, state across runs, parsing no node handles,
+an allowlisted library, heavy all-items work (thousands of items, stated or measured), or one short node (~15 lines)
+replacing 4+ glue nodes. Filtering, routing, totals, top-N, dedupe, joins, dates, file formats and API paging have native
+nodes. A Code node that stays carries the note `Why Code: <native node considered> — <reason>`. See SKILL.md → "When to Use Code Node".
 
 ---
 
@@ -289,16 +264,16 @@ const value = $json.field;
 
 ### Essential Rules
 1. Choose "All Items" mode (recommended)
-2. Access data: `$input.all()`, `$input.first()`, `$input.item`
-3. **MUST return**: `[{json: {...}}]` format
-4. **Webhook data**: Under `.body` property
+2. Access data: `$input.all()`, `$input.first()` (All Items), `$input.item` (Each Item)
+3. **Return** `[{json: {...}}]` in All Items mode, one `{json: {...}}` in Each Item mode (bare objects auto-wrap; primitives fail; `null` outputs nothing)
+4. **Webhook data**: payload under `.body`, query parameters under `.query`
 5. **No `{{}}` syntax**: Use JavaScript directly
 
 ### Most Common Patterns
 - Batch processing → $input.all() + map/filter
 - Single item → $input.first()
 - Aggregation → reduce()
-- HTTP requests → $helpers.httpRequest()
+- HTTP requests → the HTTP Request node; this.helpers.httpRequest() only inside Code logic
 - Date handling → DateTime (Luxon)
 
 ### Error Prevention
@@ -318,19 +293,6 @@ const value = $json.field;
 
 ---
 
-## Evaluations
-
-**5 test scenarios** covering:
-1. Webhook body gotcha (most common mistake)
-2. Return format error (missing array wrapper)
-3. HTTP request with $helpers.httpRequest()
-4. Aggregation pattern with $input.all()
-5. Expression syntax confusion (using `{{}}`)
-
-Each evaluation tests skill activation, correct guidance, and reference to appropriate documentation files.
-
----
-
 ## Version History
 
 - **v1.0** (2025-01-20): Initial implementation
@@ -345,6 +307,6 @@ Each evaluation tests skill activation, correct guidance, and reference to appro
 
 ## Author
 
-Conceived by Romuald Członkowski - [www.aiadvisors.pl/en](https://www.aiadvisors.pl/en)
+Conceived by Romuald Członkowski - [aiadvisors.pl/en](https://aiadvisors.pl/en)
 
 Part of the n8n-skills collection.

@@ -1,6 +1,6 @@
 ---
 name: n8n-validation-expert
-description: Interpret validation errors and guide fixing them. Use when encountering validation errors, validation warnings, false positives, operator structure issues, or need help understanding validation results. Also use when asking about validation profiles, error types, or the validation loop process.
+description: "Read n8n validation results and fix what they report. Use when validate_node, validate_workflow or n8n_validate_workflow returns errors or warnings, for validation profiles, false positives, auto-fix and operator structure, when reviewing a finished workflow, and to know what validation does not check."
 ---
 
 # n8n Validation Expert
@@ -16,27 +16,25 @@ Expert guide for interpreting and fixing n8n validation errors.
 Validation is typically iterative:
 - Expect validation feedback loops
 - Usually 2-3 validate → fix cycles
-- Average: 23s thinking about errors, 58s fixing them
 
 **Key insight**: Validation is an iterative process, not one-shot!
 
 ---
 
-## What Validation Does NOT Check
+## What Validation Does Not Check
 
-⚠️ **Credentials are not validated.** A node with **no credential at all** passes with
-`valid: true, 0 errors, 0 warnings`. Measured on n8n 2.38.7 on 19.09.2026 (instance now runs 2.39.8; re-checked 20.09.2026, unchanged): an `httpRequest`
-node with `genericAuthType: httpBasicAuth` and no credential attached validated clean, then
-failed at runtime.
+**Credentials.** A node with no credential at all passes. An HTTP Request node with `genericAuthType: "httpBasicAuth"` and a
+Slack node, both without a `credentials` block, validate as `valid: true` with 0 errors and 0 warnings (n8n-mcp 2.105.0).
+They fail at runtime.
 
-**A green validation is not proof that the workflow can run.** It proves the structure is
-sound — node types exist, connections are valid, expressions parse. It says nothing about
-whether the credentials, endpoints or permissions behind them are in place.
+A green validation shows that the structure is sound: node types exist, connections are valid, expressions parse. It says
+nothing about the credentials, endpoints or permissions behind them. After validating, check separately:
 
-After validating, check separately:
 - Does every node that needs a credential have one attached?
-- Does that credential actually work? (Run the workflow once with real data.)
-- Are the external services reachable from the n8n container, not just from your laptop?
+- Does that credential work? Run the workflow once with real data.
+- Can the n8n server reach the external service, not just your laptop?
+
+---
 
 ## Error Severity Levels
 
@@ -54,9 +52,9 @@ After validating, check separately:
 ```json
 {
   "type": "missing_required",
-  "property": "channel",
-  "message": "Channel name is required",
-  "fix": "Provide a channel name (lowercase, no spaces, 1-80 characters)"
+  "property": "select",
+  "message": "Required property 'Send Message To' cannot be empty",
+  "fix": "Provide a valid value for select"
 }
 ```
 
@@ -64,17 +62,17 @@ After validating, check separately:
 **Doesn't block execution** - Workflow can be activated but may have issues
 
 **Types**:
-- `best_practice` - Recommended but not required
-- `deprecated` - Using old API/feature
-- `performance` - Potential performance issue
+- `best_practice` - Recommended but not required — surfaces under `ai-friendly` / `strict` only
+- `deprecated` - Using old API/feature — surfaces under every profile
+- `security` - Hardcoded secrets, unauthenticated webhooks — surfaces under every profile
+- `performance` - Potential performance issue — advisory, `ai-friendly` / `strict`
 
-**Example**:
+**Example** (best-practice — appears under `ai-friendly` / `strict`):
 ```json
 {
-  "type": "best_practice",
-  "property": "errorHandling",
-  "message": "Slack API can have rate limits",
-  "suggestion": "Add onError: 'continueRegularOutput' with retryOnFail"
+  "type": "warning",
+  "nodeName": "Slack",
+  "message": "Slack API can have rate limits and transient failures"
 }
 ```
 
@@ -89,19 +87,18 @@ After validating, check separately:
 
 ## The Validation Loop
 
-### Pattern from Telemetry
-**7,841 occurrences** of this pattern:
+### The Pattern
 
 ```
 1. Configure node
    ↓
-2. validate_node (23 seconds thinking about errors)
+2. validate_node
    ↓
 3. Read error messages carefully
    ↓
 4. Fix errors
    ↓
-5. validate_node again (58 seconds fixing)
+5. validate_node again
    ↓
 6. Repeat until valid (usually 2-3 iterations)
 ```
@@ -110,8 +107,8 @@ After validating, check separately:
 ```javascript
 // Iteration 1
 let config = {
-  resource: "channel",
-  operation: "create"
+  resource: "message",
+  operation: "post"
 };
 
 const result1 = validate_node({
@@ -119,339 +116,129 @@ const result1 = validate_node({
   config,
   profile: "runtime"
 });
-// → Error: Missing "name"
-
-// ⏱️  23 seconds thinking...
+// → Error: Required property 'Send Message To' cannot be empty (property: select)
+// → Error: Required property 'Message Text' cannot be empty (property: text)
 
 // Iteration 2
-config.name = "general";
+config.select = "channel";
+config.text = "Hello!";
 
 const result2 = validate_node({
   nodeType: "nodes-base.slack",
   config,
   profile: "runtime"
 });
-// → Error: Missing "text"
-
-// ⏱️  58 seconds fixing...
+// → valid: true, but visibleProperties lists channelId and messageType, which we never set.
+//   A missing channelId is NOT reported as an error.
 
 // Iteration 3
-config.text = "Hello!";
+config.channelId = {__rl: true, mode: "name", value: "#general"};
+config.messageType = "text";
 
 const result3 = validate_node({
   nodeType: "nodes-base.slack",
   config,
   profile: "runtime"
 });
-// → Valid! ✅
+// → Valid, and every field that steers the behaviour is set ✅
 ```
 
-**This is normal!** Don't be discouraged by multiple iterations.
+Several iterations are normal.
 
 ---
 
 ## Validation Profiles
 
-Choose the right profile for your stage:
+The four profiles are **cumulative** (n8n-mcp ≥ 2.63.0): each surfaces everything the lower one does, plus more. The dividing line is best-practice *advisories* — `minimal` and `runtime` withhold them; `ai-friendly` and `strict` add them. Errors are the same across every profile except that `minimal` skips a few config-level checks (e.g. enum validation of an explicit `operation`). Security and deprecation warnings surface under every profile.
 
 ### minimal
-**Use when**: Quick checks during editing
+**Use when**: Quick structural checks while wiring a workflow together.
 
-**Validates**:
-- Only required fields
-- Basic structure
+**Surfaces**: hard errors that would stop execution (missing required fields, empty code, broken connections). Skips enum checks and all advisories.
 
-**Pros**: Fastest, most permissive
-**Cons**: May miss issues
+**Fastest and most permissive.**
 
-### runtime (RECOMMENDED)
-**Use when**: Pre-deployment validation
+### runtime (RECOMMENDED default)
+**Use when**: Ongoing validation as you build; the everyday profile.
 
-**Validates**:
-- Required fields
-- Value types
-- Allowed values
-- Basic dependencies
+**Surfaces**: errors (required fields, value types, allowed values, dependencies, broken references) plus security and deprecation warnings. **No** best-practice advisories.
 
-**Pros**: Balanced, catches real errors
-**Cons**: Some edge cases missed
-
-**This is the recommended profile for most use cases**
+**Balanced — catches everything that breaks, stays quiet about style.**
 
 ### ai-friendly
-**Use when**: AI-generated configurations
+**Use when**: You want the best-practice advice before deploying.
 
-**Validates**:
-- Same as runtime
-- Reduces false positives
-- More tolerant of minor issues
+**Surfaces**: everything `runtime` does, **plus** best-practice advisories — per-node "without error handling" suggestions, "webhook should always send a response", rate-limit notes, outdated-`typeVersion` suggestions, `cachedResultName` and long-chain hints.
 
-**Pros**: Less noisy for AI workflows
-**Cons**: May allow some questionable configs
+**Note**: `ai-friendly` is *stricter* than `runtime`, not looser. (Older docs described it as reducing false positives — that was true only while profile gating was broken; it is fixed now.)
 
 ### strict
-**Use when**: Production deployment, critical workflows
+**Use when**: Hardening a production-critical workflow.
 
-**Validates**:
-- Everything
-- Best practices
-- Performance concerns
-- Security issues
+**Surfaces**: everything `ai-friendly` does, **plus** leftover-property checks ("property 'X' won't be used — not visible with current settings").
 
-**Pros**: Maximum safety
-**Cons**: Many warnings, some false positives
+**Maximum lint.** With the false positives fixed at the source, its warnings are advice to weigh, not noise to fight.
 
 ---
 
 ## Common Error Types
 
-### 1. missing_required
-**What it means**: A required field is not provided
+Five core error types, in rough order of frequency:
 
-**How to fix**:
-1. Use `get_node` to see required fields
-2. Add the missing field to your configuration
-3. Provide an appropriate value
+- **`missing_required`** — a required field isn't provided. Use `get_node` to see required fields, then add it.
+- **`invalid_value`** — value doesn't match allowed options (enums are case-sensitive). Check the error's allowed list or `get_node`.
+- **`type_mismatch`** — wrong data type (string `"100"` vs number `100`). Convert to the expected type.
+- **`invalid_expression`** — expression syntax error (missing `{{}}`, typos). See the n8n Expression Syntax skill.
+- **`invalid_reference`** — referenced node doesn't exist (renamed, deleted, or misspelled). Fix the name or `cleanStaleConnections`.
 
-**Example**:
-```javascript
-// Error
-{
-  "type": "missing_required",
-  "property": "channel",
-  "message": "Channel name is required"
-}
+A sixth class, **`patchNodeField` errors** (find-not-found, ambiguous match, invalid/unsafe regex), surfaces when a `patchNodeField` op fails during `n8n_update_partial_workflow` — it's strict by design and errors rather than silently continuing.
 
-// Fix
-config.channel = "#general";
-```
-
-### 2. invalid_value
-**What it means**: Value doesn't match allowed options
-
-**How to fix**:
-1. Check error message for allowed values
-2. Use `get_node` to see options
-3. Update to a valid value
-
-**Example**:
-```javascript
-// Error
-{
-  "type": "invalid_value",
-  "property": "operation",
-  "message": "Operation must be one of: post, update, delete",
-  "current": "send"
-}
-
-// Fix
-config.operation = "post";  // Use valid operation
-```
-
-### 3. type_mismatch
-**What it means**: Wrong data type for field
-
-**How to fix**:
-1. Check expected type in error message
-2. Convert value to correct type
-
-**Example**:
-```javascript
-// Error
-{
-  "type": "type_mismatch",
-  "property": "limit",
-  "message": "Expected number, got string",
-  "current": "100"
-}
-
-// Fix
-config.limit = 100;  // Number, not string
-```
-
-### 4. invalid_expression
-**What it means**: Expression syntax error
-
-**How to fix**:
-1. Use n8n Expression Syntax skill
-2. Check for missing `{{}}` or typos
-3. Verify node/field references
-
-**Example**:
-```javascript
-// Error
-{
-  "type": "invalid_expression",
-  "property": "text",
-  "message": "Invalid expression: $json.name",
-  "current": "$json.name"
-}
-
-// Fix
-config.text = "={{$json.name}}";  // Add {{}}
-```
-
-### 5. invalid_reference
-**What it means**: Referenced node doesn't exist
-
-**How to fix**:
-1. Check node name spelling
-2. Verify node exists in workflow
-3. Update reference to correct name
-
-**Example**:
-```javascript
-// Error
-{
-  "type": "invalid_reference",
-  "property": "expression",
-  "message": "Node 'HTTP Requets' does not exist",
-  "current": "={{$node['HTTP Requets'].json.data}}"
-}
-
-// Fix - correct typo
-config.expression = "={{$node['HTTP Request'].json.data}}";
-```
+Every type above has worked examples (broken config → fix) plus the patchNodeField error cases and their fixes in **[ERROR_CATALOG.md](ERROR_CATALOG.md)**.
 
 ---
 
 ## Auto-Sanitization System
 
-### What It Does
-**Automatically fixes common operator structure issues** on ANY workflow update
+**Automatically normalizes common operator structures**, but only on nodes that an operation of `n8n_update_partial_workflow` touches (`addNode`, `updateNode`, `patchNodeField`). `n8n_create_workflow` stores each node as given, and an update to other nodes leaves a node as it is. So write the canonical form yourself (`singleValue: true` on unary operators, complete `conditions.options`).
 
-**Runs when**:
-- `n8n_create_workflow`
-- `n8n_update_partial_workflow`
-- Any workflow save operation
+**What it normalizes on the touched nodes**:
+- **Binary operators** (equals, notEquals, contains, notContains, gt, lt, startsWith, endsWith) — removes a stray `singleValue` property.
+- **Unary operators** (empty, notEmpty, true, false, exists, notExists) — adds `singleValue: true`.
+- **IF/Switch metadata** — fills in `conditions.options` for IF v2.2+ and Switch v3.2+.
 
-### What It Fixes
+**Validation no longer errors on these shapes** (n8n-mcp ≥ 2.63.0). `validate_node` / `validate_workflow` accept a condition whether or not `singleValue` and the options metadata are present, but the run is stricter: a unary boolean, number, dateTime, array or object operator with `rightValue: ""` and no `singleValue` fails under strict validation ("Wrong type: '' is a string but was expecting a boolean"). (Older servers wrongly errored on the un-normalized shape; if you see that, upgrade.) What still *is* a real error: a v1-shaped `conditions` object on a v2 node, a filter without the inner `conditions` array (an empty array passes, see the blind spots below), and legacy or made-up operator names (e.g. `smaller`, `isEmpty`, `greaterThan`) inside a v2 structure.
 
-#### 1. Binary Operators (Two Values)
-**Operators**: equals, notEquals, contains, notContains, greaterThan, lessThan, startsWith, endsWith
+**What the sanitizer CANNOT fix** (handle manually): broken connections to non-existent nodes (use `cleanStaleConnections`), branch-count mismatches (add/remove connections or rules), and paradoxical corrupt states (create a new workflow and move the nodes over; never change the database by hand).
 
-**Fix**: Removes `singleValue` property (binary operators compare two values)
-
-**Before**:
-```javascript
-{
-  "type": "boolean",
-  "operation": "equals",
-  "singleValue": true  // ❌ Wrong!
-}
-```
-
-**After** (automatic):
-```javascript
-{
-  "type": "boolean",
-  "operation": "equals"
-  // singleValue removed ✅
-}
-```
-
-#### 2. Unary Operators (One Value)
-**Operators**: isEmpty, isNotEmpty, true, false
-
-**Fix**: Adds `singleValue: true` (unary operators check single value)
-
-**Before**:
-```javascript
-{
-  "type": "boolean",
-  "operation": "isEmpty"
-  // Missing singleValue ❌
-}
-```
-
-**After** (automatic):
-```javascript
-{
-  "type": "boolean",
-  "operation": "isEmpty",
-  "singleValue": true  // ✅ Added
-}
-```
-
-#### 3. IF/Switch Metadata
-**Fix**: Adds complete `conditions.options` metadata for IF v2.2+ and Switch v3.2+
-
-### What It CANNOT Fix
-
-#### 1. Broken Connections
-References to non-existent nodes
-
-**Solution**: Use `cleanStaleConnections` operation in `n8n_update_partial_workflow`
-
-#### 2. Branch Count Mismatches
-3 Switch rules but only 2 output connections
-
-**Solution**: Add missing connections or remove extra rules
-
-#### 3. Paradoxical Corrupt States
-API returns corrupt data but rejects updates
-
-**Solution**: May require manual database intervention
+Before/after examples and the full cannot-fix detail are in **[ERROR_CATALOG.md](ERROR_CATALOG.md)** (Auto-Sanitization sections).
 
 ---
 
 ## False Positives
 
-### What Are They?
-Validation warnings that are technically "wrong" but acceptable in your use case
+The validator overhaul (n8n-mcp ≥ 2.63.0) removed the classic false positives — template literals inside expressions, optional chaining, omitted-operation defaults, the Webhook → Respond-to-Webhook pattern, IF/Filter legacy shapes, and more no longer fire.
 
-### Common False Positives
+**Known exceptions (n8n-mcp 2.85.0; 2.105.0 no longer reports any of the four).** On 2.105.0 treat an error as real unless it names a field the node does not have (compare `visibleProperties`): Slack `channel`/`create` asks for `name` even when `channelId` is set, Slack `message`/`delete` for `ts` even when `timestamp` is set. The four:
 
-#### 1. "Missing error handling"
-**Warning**: No error handling configured
+- **ERROR "Incorrect error output configuration… appear to be error handlers but are in main[0]"** on a fan-out where one target is a Respond to Webhook or Send Email node, or has *error / fail / catch / exception* in its name. Moving Respond to Webhook onto `main[1]`, as suggested, means the webhook only answers when the upstream node fails. Treat it as a false positive **only when** the message matches this text exactly **and** you've inspected `connections` and confirmed the named node sits on the success path by design. In that case keep the wiring, say in your reply that you're ignoring n8n-mcp#1111 and why, and **don't run `n8n_autofix_workflow` with the default fix types** (exclude `error-output-config`, or it may rewire the success path). Every other `valid: false` error still gets fixed. ([n8n-mcp#1111](https://github.com/czlonkowski/n8n-mcp/issues/1111))
+- **Warning "Possible missing $ prefix"** on `json`/`items` *inside a string*, e.g. `$jmespath($('X').all(), "[?json.country=='PL'].json.name")`. The `json.` prefix is required there, so ignore the warning. ([#1115](https://github.com/czlonkowski/n8n-mcp/issues/1115))
+- **`validate_node` on a `language: "pythonNative"` Code node → "Code cannot be empty" (`jsCode`)**. The error is false; validate the workflow instead. No longer reported by n8n-mcp 2.105.0. ([#1112](https://github.com/czlonkowski/n8n-mcp/issues/1112))
+- **Python "Return value must be a list of dicts"** for a single-dict return in all-items mode. n8n accepts it and emits one item. ([#1113](https://github.com/czlonkowski/n8n-mcp/issues/1113))
 
-**When acceptable**:
-- Simple workflows where failures are obvious
-- Testing/development workflows
-- Non-critical notifications
+**Blind spots (valid workflow, wrong result at runtime):** *any* JS error inside `{{ }}`, which resolves to `null` while the execution stays green (see **n8n-expression-syntax**). On older servers also `$jmespath` syntax/quoting mistakes inside expressions ([#1114](https://github.com/czlonkowski/n8n-mcp/issues/1114)) and native-Python mistakes such as legacy `_input`/`_json`, dot access, blocked imports and classes ([#1113](https://github.com/czlonkowski/n8n-mcp/issues/1113), see **n8n-code-python**): `validate_workflow` in n8n-mcp 2.105.0 reports both, and those messages are real, fix them. Validation plus a successful run still isn't proof: inspect the output values.
 
-**When to fix**: Production workflows handling important data
+**What validation does not report:** an HTTP Request POST with a `body` field, or with no body at all, is reported as valid but goes out empty (use `contentType: "json"` + `specifyBody: "json"` + `jsonBody`). A missing Slack `channelId` on a message post is not reported either. So compare the fields you set with the `visibleProperties` that `validate_node` returns; the `strict` profile also lists set properties that "won't be used". Fields that do not exist in the node are not reported under `runtime` either: a Schedule Trigger with `mode`, `unit`, `hour` or `rule.timezone` validates and then runs on its default schedule. The old IF form (`conditions.string[{value1, operation, value2}]`) on an IF v2+ node is reported by `validate_node`, but n8n itself accepts it and always takes the true branch, so never skip that error. An empty condition list (`conditions: []`) is not reported at all: with `combinator: "and"` every item takes the true branch, with `"or"` the false branch.
 
-#### 2. "No retry logic"
-**Warning**: Node doesn't retry on failure
+What remains are **best-practice advisories** (surfaced only under `ai-friendly` / `strict`) that flag a real trade-off but may be acceptable in your case. Not every advisory needs a fix — many are context-dependent. Common ones and when each is acceptable vs. worth fixing:
 
-**When acceptable**:
-- APIs with their own retry logic
-- Idempotent operations
-- Manual trigger workflows
+- **"...without error handling"** — OK for dev/testing and non-critical notifications; fix for production handling important data. (Never a hard error — style doesn't block execution.)
+- **"No retry logic"** — OK for idempotent ops, APIs with their own retry, manual triggers; fix for flaky external services and production automation. For a POST or another write, first make sure a repeat cannot create duplicates (idempotency key, upsert).
+- **"...rate limits and transient failures"** — OK for internal/low-volume/server-side-limited APIs; fix for public, high-volume APIs.
+- **"Unbounded query"** — OK for small known datasets, aggregations, dev/testing; fix for production queries on large tables.
 
-**When to fix**: Flaky external services, production automation
+Security and deprecation warnings, by contrast, surface under *every* profile and should be treated as real.
 
-#### 3. "Missing rate limiting"
-**Warning**: No rate limiting for API calls
-
-**When acceptable**:
-- Internal APIs with no limits
-- Low-volume workflows
-- APIs with server-side rate limiting
-
-**When to fix**: Public APIs, high-volume workflows
-
-#### 4. "Unbounded query"
-**Warning**: SELECT without LIMIT
-
-**When acceptable**:
-- Small known datasets
-- Aggregation queries
-- Development/testing
-
-**When to fix**: Production queries on large tables
-
-### Reducing False Positives
-
-**Use `ai-friendly` profile**:
-```javascript
-validate_node({
-  nodeType: "nodes-base.slack",
-  config: {...},
-  profile: "ai-friendly"  // Fewer false positives
-})
-```
+Full per-case guidance, the list of what the validator no longer flags, profile strategies, the "should I fix this?" decision framework, and how to document accepted advisories are in **[FALSE_POSITIVES.md](FALSE_POSITIVES.md)**.
 
 ---
 
@@ -464,9 +251,9 @@ validate_node({
   "errors": [
     {
       "type": "missing_required",
-      "property": "channel",
-      "message": "Channel name is required",
-      "fix": "Provide a channel name (lowercase, no spaces)"
+      "property": "select",
+      "message": "Required property 'Send Message To' cannot be empty",
+      "fix": "Provide a valid value for select"
     }
   ],
   "warnings": [
@@ -494,37 +281,10 @@ validate_node({
 
 ### How to Read It
 
-#### 1. Check `valid` field
-```javascript
-if (result.valid) {
-  // ✅ Configuration is valid
-} else {
-  // ❌ Has errors - must fix before deployment
-}
-```
-
-#### 2. Fix errors first
-```javascript
-result.errors.forEach(error => {
-  console.log(`Error in ${error.property}: ${error.message}`);
-  console.log(`Fix: ${error.fix}`);
-});
-```
-
-#### 3. Review warnings
-```javascript
-result.warnings.forEach(warning => {
-  console.log(`Warning: ${warning.message}`);
-  console.log(`Suggestion: ${warning.suggestion}`);
-  // Decide if you need to address this
-});
-```
-
-#### 4. Consider suggestions
-```javascript
-// Optional improvements
-// Not required but may enhance workflow
-```
+1. **Check `valid` first** — `true` means the config is valid; `false` means there are errors to fix before deployment.
+2. **Fix `errors` first** — each carries a `property`, `message`, and `fix`. These must be resolved.
+3. **Review `warnings`** — each has a `message` and `suggestion`; decide per-case whether to address it (see False Positives above).
+4. **Consider `suggestions`** — optional improvements, not required.
 
 ---
 
@@ -536,7 +296,7 @@ result.warnings.forEach(warning => {
 **Checks**:
 1. **Node configurations** - Each node valid
 2. **Connections** - No broken references
-3. **Expressions** - Syntax and references valid
+3. **Expressions** - Syntax; a wrong node name is only found in the form `$node["Name"]`, not in `$('Name')`
 4. **Flow** - Logical workflow structure
 
 **Example**:
@@ -566,23 +326,17 @@ validate_workflow({
 
 **Fix**: Remove stale connection or create missing node
 
-#### 2. Circular Dependencies
+#### 2. Cycles (warning, not an error)
 ```json
 {
-  "error": "Circular dependency detected: Node A → Node B → Node A"
+  "warning": "Workflow contains a cycle: Node A → Node B → Node A"
 }
 ```
 
-**Fix**: Restructure workflow to remove loop
+A cycle is a **warning**, not a hard error (n8n-mcp ≥ 2.63.0) — runtime-controlled loops (error-retry, data-driven pagination, a router feeding back) execute to completion and are legitimate. **Fix** only if the loop is unintentional: ensure the cycle has a real exit (a conditional node, an error output, or a bounded counter) so it can't spin forever.
 
 #### 3. Multiple Start Nodes
-```json
-{
-  "warning": "Multiple trigger nodes found - only one will execute"
-}
-```
-
-**Fix**: Remove extra triggers or split into separate workflows
+Several trigger nodes in one workflow are allowed; each starts its own run. This is not an error, so don't remove triggers because of it. Only check that every trigger is connected and that nodes downstream don't reference a trigger that did not run.
 
 #### 4. Disconnected Nodes
 ```json
@@ -602,7 +356,7 @@ validate_workflow({
 
 **Steps**:
 1. Note required fields from `get_node`
-2. Create minimal valid configuration
+2. Start with the required fields, then set every parameter that steers the behaviour
 3. Add features incrementally
 4. Validate after each addition
 
@@ -630,13 +384,15 @@ n8n_update_partial_workflow({
 ```
 
 ### Strategy 4: Use Auto-fix
-**When**: Operator structure errors
+**When**: Validation errors that can be automatically resolved
 
 **Steps**:
 ```javascript
+// Preview fixes (default - doesn't apply)
 n8n_autofix_workflow({
   id: "workflow-id",
-  applyFixes: false  // Preview first
+  applyFixes: false,
+  confidenceThreshold: "medium"  // high, medium, low
 })
 
 // Review fixes, then apply
@@ -645,6 +401,43 @@ n8n_autofix_workflow({
   applyFixes: true
 })
 ```
+
+---
+
+## Auto-Fix Capabilities
+
+The `n8n_autofix_workflow` tool can fix these issue types:
+
+1. **expression-format** - Missing `=` prefix in expressions (e.g., `{{ $json.field }}` → `={{ $json.field }}`)
+2. **typeversion-correction** - Downgrades nodes with unsupported typeVersions
+3. **error-output-config** - Removes conflicting onError settings
+4. **node-type-correction** - Fixes unknown node types using similarity matching (90%+ confidence)
+5. **webhook-missing-path** - Generates UUIDs for webhook nodes missing path configuration
+6. **typeversion-upgrade** - Smart upgrades to latest node versions with auto-migration
+7. **version-migration** - Guidance for complex breaking changes requiring manual steps
+
+**Confidence levels**: `high` (90%+, safe to auto-apply), `medium` (70-89%, review recommended), `low` (<70%, manual review required)
+
+```javascript
+// Preview all fixes
+n8n_autofix_workflow({id: "workflow-id"})
+
+// Only apply high-confidence fixes
+n8n_autofix_workflow({
+  id: "workflow-id",
+  applyFixes: true,
+  confidenceThreshold: "high"
+})
+
+// Target specific fix types
+n8n_autofix_workflow({
+  id: "workflow-id",
+  fixTypes: ["expression-format", "typeversion-upgrade"],
+  applyFixes: true
+})
+```
+
+**Post-update guidance**: For version upgrades, check the `postUpdateGuidance` field in the response for step-by-step migration instructions.
 
 ---
 
@@ -657,7 +450,7 @@ n8n_autofix_workflow({
 - Fix errors iteratively (one at a time)
 - Use `runtime` profile for pre-deployment
 - Check `valid` field before assuming success
-- Trust auto-sanitization for operator issues
+- Write `singleValue: true` (unary operators) and `conditions.options` explicitly: auto-sanitization only covers nodes touched by `n8n_update_partial_workflow`
 - Use `get_node` when unclear about requirements
 - Document false positives you accept
 
@@ -668,38 +461,72 @@ n8n_autofix_workflow({
 - Ignore error messages
 - Use `strict` profile during development (too noisy)
 - Assume validation passed (always check result)
-- Manually fix auto-sanitization issues
+- Rely on auto-sanitization for nodes sent with `n8n_create_workflow` or not touched by the update
 - Deploy with unresolved errors
 - Ignore all warnings (some are important!)
 
 ---
 
+## Running the workflow after it validates
+
+`validate_workflow` checks structure, parameters and expressions — it never runs anything. A workflow that validates cleanly can still fail on real data, so run it once before calling it done.
+
+**With a webhook, form or chat trigger:** `n8n_test_workflow({workflowId})` — the default `method: "auto"` detects the trigger and fires it over HTTP (the workflow must be active).
+
+**Without such a trigger** (Manual Trigger, Schedule, sub-workflow) there is no HTTP entry point. Use the pin-data path, which runs through n8n's own MCP server (`N8N_MCP_ACCESS_TOKEN`, n8n 2.34+):
+
+1. `n8n_test_workflow({workflowId, method: "prepare"})` — lists the nodes that need pinned data.
+2. Build one sample item per listed node, keyed by node **name**, each item wrapped in `{json: {...}}`:
+   ```json
+   {"When clicking 'Test workflow'": [{"json": {"orderId": "1234", "email": "a@b.com"}}]}
+   ```
+   A flat object instead of an array of `{json}` items is the usual mistake here.
+3. `n8n_test_workflow({workflowId, method: "pinned", pinData})` — runs it with that data and waits for the result.
+
+**For a quick manual run without pinned data**, `method: "direct"` starts a manual execution and returns as soon as it has started; poll `n8n_executions({action: "get", id: executionId, mode: "error"})` for the outcome. Nothing is pinned on a `direct` run, so every node executes and any external call it makes is real. A `pinned` run skips only the nodes named in `pinData`: a credentialed or HTTP Request node you leave out runs for real, and so does every called sub-workflow and AI Agent you don't pin by name. `executionMode: "production"` changes the execution context, not whether there are side effects; leave it at the default unless the user asked for a production run.
+
+**`method: "auto"` never runs a workflow through n8n's MCP server.** On a workflow with no external trigger it reports that fact and names `prepare`/`pinned`/`direct`; the routed methods only run when you ask for them by name.
+
+**Consent before the first routed run.** n8n refuses these calls for a workflow whose "Available in MCP" setting is off, which comes back as `WORKFLOW_NOT_EXPOSED`. Re-running with `exposeToMcp: true` turns that setting on and retries once. It is a visible, persistent setting on the workflow (and enabling it is a workflow update, so a concurrent UI edit can be overwritten) — **ask the user before passing it**. The consent flow only ever enables the setting; nothing disables it implicitly. Turning it off again is a deliberate act: `n8n_update_partial_workflow({id: workflowId, operations: [{type: "updateSettings", settings: {availableInMCP: false}}]})`, or the toggle in the n8n UI.
+
+**Reading the result:** a run that started and then failed comes back as `EXECUTION_FAILED` with the `executionId` — inspect it with `n8n_executions({action: "get", id, mode: "error"})` and fix from the node that threw, then validate and run again.
+
+---
+
+## Reviewing an existing workflow
+
+Validating as you build (the loop above) is for catching schema and shape errors in your own in-progress work. **Reviewing an existing workflow** — yours or one you've been handed — is a different job: the workflow already passes `validate_workflow` clean, and you're hunting for the issues validation doesn't see (silent connection bugs, injection-prone queries, dropped-item Switches, Set/Code antipatterns, missing error paths). For that, pull the workflow with `n8n_get_workflow` and walk **[REVIEW_CHECKLIST.md](REVIEW_CHECKLIST.md)** — a severity-tiered audit (MUST FIX / SHOULD FIX / NICE TO HAVE) where every item points to the canonical skill for the fix. Run `n8n_audit_instance` alongside it to surface hardcoded secrets and unauthenticated webhooks across the whole instance.
+
+---
+
 ## Detailed Guides
 
-For comprehensive error catalogs and false positive examples:
+For comprehensive error catalogs, false positives, and workflow review:
 
 - **[ERROR_CATALOG.md](ERROR_CATALOG.md)** - Complete list of error types with examples
 - **[FALSE_POSITIVES.md](FALSE_POSITIVES.md)** - When warnings are acceptable
+- **[REVIEW_CHECKLIST.md](REVIEW_CHECKLIST.md)** - Severity-tiered audit for reviewing an existing workflow
 
 ---
 
 ## Summary
 
 **Key Points**:
-1. **Validation is iterative** (avg 2-3 cycles, 23s + 58s)
+1. **Validation is iterative** (usually 2-3 cycles)
 2. **Errors must be fixed**, warnings are optional
-3. **Auto-sanitization** fixes operator structures automatically
-4. **Use runtime profile** for balanced validation
-5. **False positives exist** - learn to recognize them
+3. **Auto-sanitization** normalizes operator structures only on nodes touched by `n8n_update_partial_workflow`, not on create; validation no longer errors on the raw shape
+4. **Use runtime profile** by default; step up to `ai-friendly`/`strict` for best-practice advisories
+5. **Classic false positives are fixed** (≥ 2.63.0) — remaining warnings are advisories or security/deprecation notices, not validator mistakes
 6. **Read error messages** - they contain fix guidance
 
 **Validation Process**:
 1. Validate → Read errors → Fix → Validate again
 2. Repeat until valid (usually 2-3 iterations)
 3. Review warnings and decide if acceptable
-4. Deploy with confidence
+4. Test with real data, document with sticky notes, go through the security checklist, then activate
 
-**Related Skills**:
+**Related Skills & Tools**:
 - n8n MCP Tools Expert - Use validation tools correctly
 - n8n Expression Syntax - Fix expression errors
 - n8n Node Configuration - Understand required fields
+- `n8n_audit_instance` - Proactive security validation (hardcoded secrets, unauthenticated webhooks, missing error handling, data retention)

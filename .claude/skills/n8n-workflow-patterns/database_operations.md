@@ -36,9 +36,11 @@ Trigger → [Query/Read] → [Transform] → [Write/Update] → [Verify/Log]
 **Purpose**: Map between different database schemas or formats
 
 **Typical nodes**:
-- **Set** - Field mapping
-- **Code** - Complex transformations
-- **Merge** - Combine data from multiple sources
+- **None** - Map fields in the write node's own column slots
+- **Edit Fields (Set)** - A named step when several nodes read the mapped values
+- **Merge / Compare Datasets** - Combine sources, diff them for a sync
+- **Summarize / Remove Duplicates** - Totals, dedupe
+- **Code** - Only the closed list (see `n8n-code-javascript`)
 
 ### 4. Database Write Nodes
 **Operations**:
@@ -65,13 +67,18 @@ Trigger → [Query/Read] → [Transform] → [Write/Update] → [Verify/Log]
 **Example** (Postgres to MySQL sync):
 ```
 1. Schedule (every 15 minutes)
-2. Postgres (SELECT * FROM users WHERE updated_at > {{$json.last_sync}})
-3. IF (check if records exist)
-4. Set (map Postgres schema to MySQL schema)
-5. MySQL (INSERT or UPDATE users)
-6. Postgres (UPDATE sync_log SET last_sync = NOW())
-7. Slack (notify: "Synced X users")
+2. Postgres "Get Last Sync" (SELECT last_sync FROM sync_log)
+3. Postgres "Get changed users" (the query below)
+4. MySQL (INSERT or UPDATE users; map columns in the node's column slots)
+5. Postgres (UPDATE sync_log SET last_sync = $1; $1 = {{ $('Get changed users').last().json.updated_at }}; executeOnce: true)
+6. Slack (notify: "Synced {{ $('Get changed users').all().length }} users"; executeOnce: true)
 ```
+
+No IF for "records exist": with no items, the downstream nodes don't run.
+
+Store the highest `updated_at` that was read, not `NOW()`. With `NOW()`, everything beyond the `LIMIT` and every row
+changed during the run would be skipped for good. If many rows can share a timestamp, sort and compare by
+`(updated_at, id)`.
 
 **Incremental sync query**:
 ```sql
@@ -85,9 +92,9 @@ LIMIT 1000
 **Parameters**:
 ```javascript
 {
-  "parameters": [
-    "={{$node['Get Last Sync'].json.last_sync}}"
-  ]
+  "options": {
+    "queryReplacement": "={{ [$('Get Last Sync').first().json.last_sync] }}"
+  }
 }
 ```
 
@@ -101,9 +108,9 @@ LIMIT 1000
    ├─ Postgres (SELECT orders)
    ├─ MySQL (SELECT customers)
    └─ MongoDB (SELECT products)
-3. Merge (combine all data)
-4. Code (transform to warehouse schema)
-5. Postgres (warehouse - INSERT into fact_sales)
+3. Merge (combine by fields: orders.customer_id = customers.id, then a second Merge for products; or one SQL-mode Merge with numberInputs 3)
+4. Postgres (warehouse - INSERT into fact_sales; columns mapped in the node)
+5. Aggregate (all inserted rows into one item, otherwise Email sends one mail per row)
 6. Email (send summary report)
 ```
 
@@ -127,8 +134,8 @@ LIMIT 1000
 ```
 1. Schedule (monthly)
 2. Postgres (SELECT * FROM orders WHERE created_at < NOW() - INTERVAL '2 years')
-3. Code (convert to JSON)
-4. Write File (save to archive.json)
+3. Convert To File (operation toJson)
+4. Read/Write Files from Disk (save to archive.json in a folder allowed by `N8N_RESTRICT_FILE_ACCESS_TO`, default `~/.n8n-files`)
 5. Google Drive (upload archive)
 6. Postgres (DELETE FROM orders WHERE created_at < NOW() - INTERVAL '2 years')
 ```
@@ -139,15 +146,19 @@ LIMIT 1000
 **Example** (Update user status):
 ```
 1. Webhook (receive status update)
-2. Postgres (UPDATE users SET status = {{$json.body.status}} WHERE id = {{$json.body.user_id}})
-3. IF (rows affected > 0)
-4. Redis (SET user:{{$json.body.user_id}}:status {{$json.body.status}})
-5. Webhook Response ({"success": true})
+2. Postgres (UPDATE users SET status = $1 WHERE id = $2 RETURNING id;
+             options.queryReplacement = {{ [$json.body.status, $json.body.user_id] }})
+3. IF (a row was updated: {{ $json.id }} is not empty)
+4. Redis (Set; key user:{{ $('Webhook').item.json.body.user_id }}:status, value {{ $('Webhook').item.json.body.status }})
+5. Respond to Webhook ({"success": true})
 ```
 
 ---
 
 ## Database Node Configuration
+
+Query parameters go into `options.queryReplacement`, best as one expression that returns an array: a value that contains a
+comma then stays one parameter. A field `parameters` does not exist; `$1` would get no value.
 
 ### Postgres
 
@@ -156,10 +167,9 @@ LIMIT 1000
 {
   operation: "executeQuery",
   query: "SELECT id, name, email FROM users WHERE created_at > $1 LIMIT $2",
-  parameters: [
-    "={{$json.since_date}}",
-    "100"
-  ]
+  options: {
+    queryReplacement: "={{ [$json.since_date, 100] }}"
+  }
 }
 ```
 
@@ -167,16 +177,20 @@ LIMIT 1000
 ```javascript
 {
   operation: "insert",
-  table: "users",
-  columns: "id, name, email, created_at",
-  values: [
-    {
-      id: "={{$json.id}}",
-      name: "={{$json.name}}",
-      email: "={{$json.email}}",
-      created_at: "={{$now}}"
-    }
-  ]
+  schema: { __rl: true, mode: "list", value: "public" },
+  table: { __rl: true, mode: "name", value: "users" },
+  columns: {
+    mappingMode: "defineBelow",  // or "autoMapInputData" when the input fields are named like the columns
+    value: {
+      id: "={{ $json.id }}",
+      name: "={{ $json.name }}",
+      email: "={{ $json.email }}",
+      created_at: "={{ $now.toISO() }}"
+    },
+    matchingColumns: [],
+    schema: []
+  },
+  options: {}
 }
 ```
 
@@ -184,15 +198,20 @@ LIMIT 1000
 ```javascript
 {
   operation: "update",
-  table: "users",
-  updateKey: "id",
-  columns: "name, email, updated_at",
-  values: {
-    id: "={{$json.id}}",
-    name: "={{$json.name}}",
-    email: "={{$json.email}}",
-    updated_at: "={{$now}}"
-  }
+  schema: { __rl: true, mode: "list", value: "public" },
+  table: { __rl: true, mode: "name", value: "users" },
+  columns: {
+    mappingMode: "defineBelow",
+    value: {
+      id: "={{ $json.id }}",
+      name: "={{ $json.name }}",
+      email: "={{ $json.email }}",
+      updated_at: "={{ $now.toISO() }}"
+    },
+    matchingColumns: ["id"],  // the column(s) that find the row
+    schema: []
+  },
+  options: {}
 }
 ```
 
@@ -206,13 +225,13 @@ LIMIT 1000
     ON CONFLICT (id)
     DO UPDATE SET name = $2, email = $3, updated_at = NOW()
   `,
-  parameters: [
-    "={{$json.id}}",
-    "={{$json.name}}",
-    "={{$json.email}}"
-  ]
+  options: {
+    queryReplacement: "={{ [$json.id, $json.name, $json.email] }}"
+  }
 }
 ```
+
+Without SQL: `operation: "upsert"` with the same `schema`, `table` and `columns` fields as the update above.
 
 ### MySQL
 
@@ -224,21 +243,22 @@ LIMIT 1000
     SELECT u.id, u.name, o.order_id, o.total
     FROM users u
     LEFT JOIN orders o ON u.id = o.user_id
-    WHERE u.created_at > ?
+    WHERE u.created_at > $1
   `,
-  parameters: [
-    "={{$json.since_date}}"
-  ]
+  options: {
+    queryReplacement: "={{ [$json.since_date] }}"
+  }
 }
 ```
 
 #### Bulk INSERT
+One item per row: with an array in one item, put a Split Out on `orders` first.
 ```javascript
 {
   operation: "insert",
-  table: "orders",
-  columns: "user_id, total, status",
-  values: $json.orders  // Array of objects
+  table: { __rl: true, mode: "name", value: "orders" },
+  dataMode: "autoMapInputData",          // item fields are named like the columns: user_id, total, status
+  options: { queryBatching: "single" }   // one INSERT statement for all items
 }
 ```
 
@@ -247,41 +267,39 @@ LIMIT 1000
 #### Find Documents
 ```javascript
 {
+  resource: "document",
   operation: "find",
   collection: "users",
-  query: JSON.stringify({
-    created_at: { $gt: new Date($json.since_date) },
-    status: "active"
-  }),
-  limit: 100
+  query: '{ "created_at": { "$gt": "$1" }, "status": "$2" }',
+  queryParameters: "={{ [new Date($json.since_date), 'active'] }}",  // each $n stands for one complete value
+  options: { limit: 100 }
 }
 ```
 
 #### Insert Document
+The node takes the listed fields from the input item. Fields that aren't there yet (here `created_at` =
+`{{ $now.toISO() }}`) come from an Edit Fields node before it.
 ```javascript
 {
+  resource: "document",
   operation: "insert",
   collection: "users",
-  document: JSON.stringify({
-    name: $json.name,
-    email: $json.email,
-    created_at: new Date()
-  })
+  fields: "name,email,created_at",
+  options: { dateFields: "created_at" }  // stored as a date, not as text
 }
 ```
 
 #### Update Document
+The node finds the document by `updateKey` and sets the listed fields (`$set`); all values come from the input item.
 ```javascript
 {
+  resource: "document",
   operation: "update",
   collection: "users",
-  query: JSON.stringify({ _id: $json.user_id }),
-  update: JSON.stringify({
-    $set: {
-      status: $json.status,
-      updated_at: new Date()
-    }
-  })
+  updateKey: "_id",
+  fields: "status,updated_at",
+  upsert: false,
+  options: { dateFields: "updated_at" }
 }
 ```
 
@@ -306,13 +324,16 @@ Postgres (SELECT 10000 records)
 ```
 Set (initialize: offset=0, limit=1000)
   → Loop Start
-  → Postgres (SELECT * FROM large_table LIMIT {{$json.limit}} OFFSET {{$json.offset}})
-  → IF (records returned)
+  → Postgres (SELECT * FROM large_table ORDER BY id LIMIT $1 OFFSET $2;
+              options.queryReplacement = {{ [$json.limit, $json.offset] }}; alwaysOutputData: true)
+  → IF (records returned: {{ $json.id }} exists)
     ├─ Process records
-    ├─ Set (increment offset by 1000)
+    ├─ Set (executeOnce: true; offset = {{ ($runIndex + 1) * 1000 }}, limit = 1000)
     └─ Loop back
   └─ [No records] → End
 ```
+
+`executeOnce` matters: the IF passes every record on, so without it the Set returns one item per record and the query runs once for each of them (run on n8n 2.50.6 with 7 rows: 21 read). Without `alwaysOutputData` an empty page ends the run at the query and [No records] never fires.
 
 **Query**:
 ```sql
@@ -327,10 +348,11 @@ LIMIT $1 OFFSET $2
 ```
 Set (initialize: last_id=0)
   → Loop Start
-  → Postgres (SELECT * FROM table WHERE id > {{$json.last_id}} ORDER BY id LIMIT 1000)
-  → IF (records returned)
+  → Postgres (SELECT * FROM table WHERE id > $1 ORDER BY id LIMIT 1000;
+              options.queryReplacement = {{ [$json.last_id] }}; alwaysOutputData: true)
+  → IF (records returned: {{ $json.id }} exists)
     ├─ Process records
-    ├─ Code (get max id from batch)
+    ├─ Summarize (max of id, its output field is max_id) → Set (last_id = {{ $json.max_id }})
     └─ Loop back
   └─ [No records] → End
 ```
@@ -348,28 +370,25 @@ LIMIT 1000
 ## Transaction Handling
 
 ### Pattern 1: BEGIN/COMMIT/ROLLBACK
-**For databases that support transactions**:
+**For databases that support transactions**: put all statements into one Execute Query node and set
+`options.queryBatching: "transaction"`. The node sends BEGIN and COMMIT itself and rolls everything back when a statement
+fails.
 
 ```javascript
-// Node 1: Begin Transaction
 {
   operation: "executeQuery",
-  query: "BEGIN"
-}
-
-// Node 2-N: Your operations
-{
-  operation: "executeQuery",
-  query: "INSERT INTO ...",
-  continueOnFail: true
-}
-
-// Node N+1: Commit or Rollback
-{
-  operation: "executeQuery",
-  query: "={{$node['Operation'].json.error ? 'ROLLBACK' : 'COMMIT'}}"
+  query: `
+    INSERT INTO orders (id, customer_id) VALUES ($1, $2);
+    INSERT INTO order_items (order_id, product_id, quantity) VALUES ($1, $3, $4);
+  `,
+  options: {
+    queryBatching: "transaction",
+    queryReplacement: "={{ [$json.order_id, $json.customer_id, $json.product_id, $json.quantity] }}"
+  }
 }
 ```
+
+BEGIN and COMMIT in separate nodes are not one transaction: each node run takes its own connection from the pool.
 
 ### Pattern 2: Atomic Operations
 **Use database features for atomicity**:
@@ -383,85 +402,38 @@ DO UPDATE SET quantity = inventory.quantity + $2
 ```
 
 ### Pattern 3: Error Rollback
-**Manual rollback on error**:
+**Manual rollback on error** (when the writes go to two databases, so one transaction can't cover them):
 
 ```
 Try Operations:
-  Postgres (INSERT orders)
-  MySQL (INSERT order_items)
+  Postgres "Insert order" (INSERT INTO orders ... RETURNING id)
+  MySQL "Insert items" (INSERT order_items; onError: "continueErrorOutput")
 
-Error Trigger:
-  Postgres (DELETE FROM orders WHERE id = {{$json.order_id}})
-  MySQL (DELETE FROM order_items WHERE order_id = {{$json.order_id}})
+Error output of "Insert items" (both with options.queryReplacement = {{ [$('Insert order').first().json.id] }}):
+  Postgres (DELETE FROM orders WHERE id = $1)
+  MySQL (DELETE FROM order_items WHERE order_id = $1)
 ```
+
+An Error Trigger can't do this: it runs in its own execution and gets the error details, not the order's data.
 
 ---
 
 ## Data Transformation
 
-### Schema Mapping
-```javascript
-// Code node - map schemas
-const sourceData = $input.all();
+### Schema Mapping, type conversion, aggregation
 
-return sourceData.map(item => ({
-  json: {
-    // Source → Target mapping
-    user_id: item.json.id,
-    full_name: `${item.json.first_name} ${item.json.last_name}`,
-    email_address: item.json.email,
-    registration_date: new Date(item.json.created_at).toISOString(),
-    // Computed fields
-    is_premium: item.json.plan_type === 'pro',
-    // Default values
-    status: item.json.status || 'active'
-  }
-}));
-```
+These are native jobs:
 
-### Data Type Conversions
-```javascript
-// Code node - convert data types
-return $input.all().map(item => ({
-  json: {
-    // String to number
-    user_id: parseInt(item.json.user_id),
-    // String to date
-    created_at: new Date(item.json.created_at),
-    // Number to boolean
-    is_active: item.json.active === 1,
-    // JSON string to object
-    metadata: JSON.parse(item.json.metadata || '{}'),
-    // Null handling
-    email: item.json.email || null
-  }
-}));
-```
+| Job | Native way |
+|---|---|
+| Rename / map fields | the write node's column slots, each a short expression (`{{ $json.first_name + ' ' + $json.last_name }}`) |
+| Type conversion | in the same expression: `{{ $json.user_id.toNumber() }}`, `{{ $json.created_at.toDateTime().toISO() }}`, `{{ $json.metadata.parseJson() }}`, `{{ $json.active === 1 }}` |
+| Defaults | `{{ $ifEmpty($json.status, 'active') }}` |
+| Totals per day / group | Summarize: split by the date field, `count` and `sum` of `amount` — or `GROUP BY` in the query itself |
+| Group by a derived key (the date part of a timestamp) | Edit Fields adds `day = {{ $json.created_at.toDateTime().format('yyyy-MM-dd') }}`, then Summarize splits by `day` |
 
-### Aggregation
-```javascript
-// Code node - aggregate data
-const items = $input.all();
-
-const summary = items.reduce((acc, item) => {
-  const date = item.json.created_at.split('T')[0];
-  if (!acc[date]) {
-    acc[date] = { count: 0, total: 0 };
-  }
-  acc[date].count++;
-  acc[date].total += item.json.amount;
-  return acc;
-}, {});
-
-return Object.entries(summary).map(([date, data]) => ({
-  json: {
-    date,
-    count: data.count,
-    total: data.total,
-    average: data.total / data.count
-  }
-}));
-```
+A Code node is right here only when a mapping needs loops (one source row becomes a variable number of target rows in
+ways Split Out can't express) — with a `Why Code:` note.
 
 ---
 
@@ -493,18 +465,18 @@ WHERE created_at > $1
 ```
 
 ### 3. Use Prepared Statements
-Parameterized queries are faster:
+Parameterized queries keep values out of the SQL text:
 
 ```javascript
-// ✅ Good - prepared statement
+// ✅ Good - parameterized
 {
   query: "SELECT * FROM users WHERE id = $1",
-  parameters: ["={{$json.id}}"]
+  options: { queryReplacement: "={{ [$json.id] }}" }
 }
 
 // ❌ Bad - string concatenation
 {
-  query: "SELECT * FROM users WHERE id = '={{$json.id}}'"
+  query: "=SELECT * FROM users WHERE id = '{{ $json.id }}'"
 }
 ```
 
@@ -512,11 +484,13 @@ Parameterized queries are faster:
 Write multiple records at once:
 
 ```javascript
-// ✅ Good - batch insert
+// ✅ Good - batch insert (Postgres; 100 input items, one round trip)
 {
   operation: "insert",
-  table: "orders",
-  values: $json.items  // Array of 100 items
+  schema: { __rl: true, mode: "list", value: "public" },
+  table: { __rl: true, mode: "name", value: "orders" },
+  columns: { mappingMode: "autoMapInputData", value: null, matchingColumns: [], schema: [] },
+  options: { queryBatching: "single" }
 }
 
 // ❌ Bad - individual inserts in loop
@@ -524,7 +498,7 @@ Write multiple records at once:
 ```
 
 ### 5. Connection Pooling
-Configure in credentials:
+Configure in the Postgres credential:
 
 ```javascript
 {
@@ -532,12 +506,12 @@ Configure in credentials:
   database: "mydb",
   user: "user",
   password: "pass",
-  // Connection pool settings
-  min: 2,
-  max: 10,
-  idleTimeoutMillis: 30000
+  // Connection pool setting; keep it below the database's own connection limit
+  maxConnections: 10
 }
 ```
+
+MySQL has this setting in the node instead: `options.connectionLimit`.
 
 ---
 
@@ -545,26 +519,34 @@ Configure in credentials:
 
 ### Pattern 1: Check Rows Affected
 ```
-Database Operation (UPDATE users...)
-  → IF ({{$json.rowsAffected === 0}})
+Postgres (UPDATE users ... WHERE id = $1 RETURNING id)
+  → IF ({{ $json.id }} is empty)
     └─ Alert: "No rows updated - record not found"
 ```
 
+There is no `rowsAffected` field. MySQL has no RETURNING for this: set `options.detailedOutput: true` and check
+`{{ $json.data.affectedRows }}`.
+
 ### Pattern 2: Constraint Violations
 ```javascript
-// Database operation with continueOnFail: true
+// Database operation with onError: "continueRegularOutput" (node setting, next to parameters)
 {
-  operation: "insert",
-  continueOnFail: true
+  parameters: { operation: "insert", /* schema, table, columns as above */ options: { queryBatching: "single" } },
+  onError: "continueRegularOutput"
 }
 
 // Next node: Check for errors
 IF ({{$json.error !== undefined}})
-  → IF ({{$json.error.includes('duplicate key')}})
+  → IF ({{$json.message.includes('duplicate key')}})
     └─ Log: "Record already exists - skipping"
   → ELSE
-    └─ Alert: "Database error: {{$json.error}}"
+    └─ Alert: "Database error: {{$json.message}}"
 ```
+
+`$json.error` is an object, the text is in `$json.message`. With `queryBatching: "single"` all input items go out as one
+block: one duplicate stops the whole batch, none of its rows is written and only one error item comes out, so "skipping" is
+only true for a run with one item. To only skip existing records, set
+`options.skipOnConflict: true` on the insert instead.
 
 ### Pattern 3: Rollback on Error
 ```
@@ -573,7 +555,7 @@ Try Operations:
   → Database Write 2
   → Database Write 3
 
-Error Trigger:
+Error output of each write (onError: "continueErrorOutput"):
   → Rollback Operations
   → Alert Admin
 ```
@@ -587,12 +569,12 @@ Error Trigger:
 // ✅ SAFE - parameterized
 {
   query: "SELECT * FROM users WHERE email = $1",
-  parameters: ["={{$json.email}}"]
+  options: { queryReplacement: "={{ [$json.email] }}" }
 }
 
 // ❌ DANGEROUS - SQL injection risk
 {
-  query: "SELECT * FROM users WHERE email = '={{$json.email}}'"
+  query: "=SELECT * FROM users WHERE email = '{{ $json.email }}'"
 }
 ```
 
@@ -610,49 +592,17 @@ GRANT ALL PRIVILEGES TO n8n_workflow;
 ```
 
 ### 3. Validate Input Data
-```javascript
-// Code node - validate before write
-const email = $json.email;
-const name = $json.name;
 
-// Validation
-if (!email || !email.includes('@')) {
-  throw new Error('Invalid email address');
-}
-
-if (!name || name.length < 2) {
-  throw new Error('Invalid name');
-}
-
-// Sanitization
-return [{
-  json: {
-    email: email.toLowerCase().trim(),
-    name: name.trim()
-  }
-}];
-```
+Check before the write with an IF (or Filter) node, one condition per rule — `{{ $json.email.isEmail() }}` is true,
+`{{ ($json.name ?? '').trim().length >= 2 }}` is true — and send failures to their own branch. Normalize in the write
+node's slots: `{{ $json.email.toLowerCase().trim() }}`. For per-field error messages back to a caller, see the Code
+validator exception in `n8n-error-handling`.
 
 ### 4. Encrypt Sensitive Data
-```javascript
-// Code node - encrypt before storage
-const crypto = require('crypto');
 
-const algorithm = 'aes-256-cbc';
-const key = Buffer.from($credentials.encryptionKey, 'hex');
-const iv = crypto.randomBytes(16);
-
-const cipher = crypto.createCipheriv(algorithm, key, iv);
-let encrypted = cipher.update($json.sensitive_data, 'utf8', 'hex');
-encrypted += cipher.final('hex');
-
-return [{
-  json: {
-    encrypted_data: encrypted,
-    iv: iv.toString('hex')
-  }
-}];
-```
+Use the Crypto node (typeVersion 2), action `encrypt`: the passphrase or key comes from a `crypto` credential, never from
+the workflow JSON (`$credentials` doesn't exist inside a Code node). Configure its mode and cipher from `get_node` on the
+user's version. Prefer encryption the database provides (pgcrypto, column encryption) when it's available.
 
 ---
 
@@ -672,13 +622,13 @@ LIMIT 1000
 
 ### 2. ❌ Wrong: String concatenation in queries
 ```javascript
-query: "SELECT * FROM users WHERE id = '{{$json.id}}'"
+query: "=SELECT * FROM users WHERE id = '{{ $json.id }}'"
 ```
 
 ### ✅ Correct: Parameterized queries
 ```javascript
 query: "SELECT * FROM users WHERE id = $1",
-parameters: ["={{$json.id}}"]
+options: { queryReplacement: "={{ [$json.id] }}" }
 ```
 
 ### 3. ❌ Wrong: No transaction for multi-step operations
@@ -689,10 +639,9 @@ INSERT into order_items  // Fails → orphaned order record
 
 ### ✅ Correct: Use transaction
 ```
-BEGIN
-INSERT into orders
-INSERT into order_items
-COMMIT (or ROLLBACK on error)
+One Execute Query node, options.queryBatching: "transaction":
+  INSERT into orders;
+  INSERT into order_items;   // Fails → both are rolled back
 ```
 
 ### 4. ❌ Wrong: Processing all items at once
@@ -705,11 +654,30 @@ SELECT 1000000 records → Process all → OOM error
 SELECT records → Split In Batches (1000) → Process → Loop
 ```
 
+### 5. ❌ Wrong: Expecting output items from write operations
+```
+INSERT INTO table ... → Next node never executes (0 output items)
+```
+
+Database write operations (INSERT, UPDATE, DELETE) may return **0 result rows** from the database engine. What the node makes of that depends on node and version: the current Postgres and MySQL nodes answer such a query with one `{success: true}` item, some database nodes return the affected rows instead.
+Where nothing comes back, n8n translates this to **0 output items**, silently breaking any downstream chain.
+
+### ✅ Correct: Set `alwaysOutputData` on write nodes
+```
+INSERT INTO table ... (alwaysOutputData: true) → Next node executes with 1 empty item
+```
+
+Set `alwaysOutputData: true` on a node that executes INSERT, UPDATE, or DELETE, but not on one with an error output (`onError: "continueErrorOutput"`): in n8n 2.x a failed write there also sends one empty item down the success path, so the next write runs alongside the rollback. Let the statement return a row there instead (for example `RETURNING id`).
+This ensures at least 1 empty item (`{json: {}}`) flows downstream.
+
+> **Tip:** If downstream nodes need actual data (not the empty passthrough item),
+> reference the upstream node directly: `$('DataSource Node').all()`
+
 ---
 
 ## Real Template Examples
 
-From n8n template library (456 database templates):
+From n8n template library:
 
 **Data Sync**:
 ```
@@ -765,7 +733,9 @@ Use `search_templates({query: "database"})` to find more!
 - [ ] Check rows affected
 - [ ] Handle constraint violations
 - [ ] Implement retry logic
-- [ ] Add Error Trigger workflow
+- [ ] Add Error Trigger workflow (assigned in `settings.errorWorkflow`)
+- [ ] Publish sub-workflows and the error workflow before the main workflow
+- [ ] Set `settings.timezone` when dates or schedules matter
 
 ---
 
